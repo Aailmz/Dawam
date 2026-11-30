@@ -351,7 +351,62 @@ function pathIndoDariKode(kode) {
   return `images/terjemahan-${normalisasiKodeUntukFilename(kode)}.jpg`;
 }
 
+// ========== PENCOCOKAN NAMA SURAT ==========
+// User/AI menulis nama surat bermacam-macam ("Ali Imran", "al maidah"), data kartu cuma satu ejaan
+// ("Ali 'Imran", "Al-Ma'idah"). Yang disamakan hanya petik, strip, spasi, huruf besar/kecil, kata sandang,
+// dan daftar alias di bawah -- SENGAJA tanpa tebak-tebakan salah ketik, supaya tidak nyasar ke surat lain.
+const POLA_SURAT_BERSANDANG = /^(al|an|ar|as|asy|ash|ath|adh|adz|ad|at|az|ats)[\s-]+(.+)$/;
+
+// Ejaan umum yang beda huruf dari data. Kiri: kunci input (tanpa kata sandang). Kanan: kunci data.
+const ALIAS_SURAT = {
+  imran: 'aliimran', aliimron: 'aliimran', imron: 'aliimran',
+  kahfi: 'kahf',
+  yaasiin: 'yasin', yasiin: 'yasin', yaasin: 'yasin',
+  taha: 'thaha', thoha: 'thaha',
+  nasr: 'nashr',
+  kausar: 'kautsar',
+  insyirah: 'syarh',
+};
+
+function bentukNamaSurat(nama) {
+  const teks = String(nama || '')
+    .toLowerCase()
+    .replace(/^\s*(surat|surah|qs)\b\.?/, '')
+    .replace(/['’‘`ʼʿ]/g, '')
+    .trim();
+  const bersandang = teks.match(POLA_SURAT_BERSANDANG);
+  const rapatkan = (t) => t.replace(/[\s-]/g, '');
+  return { penuh: rapatkan(teks), pendek: rapatkan(bersandang ? bersandang[2] : teks) };
+}
+
+// Nama surat persis seperti di data, atau null kalau tidak dikenali.
+function resolveNamaSurat(input) {
+  const dicari = bentukNamaSurat(input);
+  if (!dicari.penuh) return null;
+  const daftar = db
+    .prepare('SELECT surat_mulai AS s FROM bacaan UNION SELECT surat_selesai AS s FROM bacaan')
+    .all()
+    .map((r) => ({ nama: r.s, ...bentukNamaSurat(r.s) }));
+  const alias = ALIAS_SURAT[dicari.pendek];
+  const cocok =
+    daftar.find((d) => d.penuh === dicari.penuh) ||
+    daftar.find((d) => d.pendek === (alias || dicari.pendek));
+  return cocok ? cocok.nama : null;
+}
+
+// Pola untuk LIKE: nama persis kalau dikenali (An-Nas tidak lagi ikut cocok ke An-Nashr),
+// kalau tidak dikenali tetap pencarian longgar seperti sebelumnya.
+function polaNamaSurat(input) {
+  return resolveNamaSurat(input) || `%${input}%`;
+}
+
 function cariBacaanBySuratLike(suratKeyword) {
+  const kanonik = resolveNamaSurat(suratKeyword);
+  if (kanonik) {
+    return db
+      .prepare('SELECT * FROM bacaan WHERE surat_mulai = ? OR surat_selesai = ? ORDER BY urutan ASC LIMIT 1')
+      .get(kanonik, kanonik);
+  }
   return db
     .prepare('SELECT * FROM bacaan WHERE surat_ayat LIKE ? ORDER BY urutan ASC LIMIT 1')
     .get(`%${suratKeyword}%`);
@@ -365,6 +420,7 @@ function cariBacaanBySuratLike(suratKeyword) {
 //    yang terdata), fallback ke card dengan surat cocok yang ayat_mulai-nya PALING DEKAT
 //    (<=) ke ayat yang disebut -- supaya tetap dapat posisi yang masuk akal.
 function cariBacaanBySuratDanAyat(namaSurat, nomorAyat) {
+  const pola = polaNamaSurat(namaSurat);
   const kandidatTepat = db
     .prepare(`
       SELECT * FROM bacaan
@@ -376,7 +432,7 @@ function cariBacaanBySuratDanAyat(namaSurat, nomorAyat) {
       ORDER BY urutan ASC
       LIMIT 1
     `)
-    .get(`%${namaSurat}%`, nomorAyat, nomorAyat, `%${namaSurat}%`, nomorAyat);
+    .get(pola, nomorAyat, nomorAyat, pola, nomorAyat);
 
   if (kandidatTepat) return kandidatTepat;
 
@@ -389,7 +445,7 @@ function cariBacaanBySuratDanAyat(namaSurat, nomorAyat) {
       ORDER BY ayat_mulai DESC, urutan DESC
       LIMIT 1
     `)
-    .get(`%${namaSurat}%`, nomorAyat);
+    .get(pola, nomorAyat);
 
   return fallback || null;
 }
@@ -653,7 +709,12 @@ function getKartuBelumTuntas(jid) {
 function laporanMenuntaskanKartu(bacaan, namaSurat, nomorAyat) {
   if (!bacaan) return true;
   const nama = String(namaSurat || '').trim().toLowerCase();
-  if (!nama || !String(bacaan.surat_selesai).toLowerCase().includes(nama)) return false;
+  if (!nama) return false;
+  const kanonik = resolveNamaSurat(nama);
+  const suratCocok = kanonik
+    ? bacaan.surat_selesai === kanonik
+    : String(bacaan.surat_selesai).toLowerCase().includes(nama);
+  if (!suratCocok) return false;
   return Number(nomorAyat) >= bacaan.ayat_selesai;
 }
 
@@ -1331,6 +1392,7 @@ module.exports = {
   getBacaanByUrutan,
   cariBacaanBySuratLike,
   cariBacaanBySuratDanAyat,
+  resolveNamaSurat,
   getUrutanMin,
   getUrutanMax,
   pathArabDariKode,
