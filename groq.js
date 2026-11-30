@@ -97,13 +97,12 @@ Extract SEBANYAK MUNGKIN field berikut KALAU disebutkan/tersirat jelas di pesan 
 - name: nama panggilan (rapikan Kapital Awal Kata)
 - location: kota/daerah domisili (rapikan Kapital Awal Kata)
 - gender: "L" (laki-laki/akhi) atau "P" (perempuan/ukhti)
-- target_juz_per_hari: "6", "3", atau "1". PENTING soal satuan: angka ini artinya "1 JUZ PER BERAPA HARI", BUKAN jumlah juz per hari dan BUKAN total hari khatam keseluruhan. Jadi "6" = santai = butuh 6 hari untuk menyelesaikan 1 juz (paling lambat). "3" = sedang = 1 juz per 3 hari. "1" = cepat = 1 juz per hari (tercepat). Semakin BESAR angkanya, semakin SANTAI/LAMBAT temponya -- JANGAN disalahartikan jadi "semakin besar = semakin rajin/banyak juz per hari", itu TERBALIK.
-  User bisa jawab dengan ANGKA PILIHAN (1/2/3, sesuai urutan list yang ditawarkan: pilihan 1="6", pilihan 2="3", pilihan 3="1") ATAU teks bebas (misal "santai"/"3 hari"/"yang cepat"). Petakan ke salah satu dari "6"/"3"/"1" sesuai maksudnya -- kalau jawabannya angka pilihan "1" artinya target "6", angka pilihan "2" artinya target "3", angka pilihan "3" artinya target "1". Kalau ambigu, null.
-- motivasi_personal: cerita singkat apa yang bikin semangat baca Qur'an (simpan apa adanya, lowercase oke)
+- target_juz_per_hari: "12", "6", "3", atau "1", artinya "1 JUZ PER BERAPA HARI" (bukan jumlah juz per hari). "12" paling santai, "1" paling cepat. Petakan teks bebas ("santai", "3 hari", "sehari sejuz") ke salah satunya. Kalau ambigu atau pesannya berupa pertanyaan, null.
+- cara_baca: "kartu" (mau dikirimi gambar bacaan) atau "reminder" (baca dari mushaf/aplikasi sendiri)
 - mulai_surat: nama surat kalau user sebut mau mulai dari situ ATAU string "dari awal" kalau user eksplisit bilang mau mulai dari Al-Fatihah/dari awal/tidak masalah dimulai darimana. HANYA null kalau pertanyaan ini belum terjawab sama sekali di pesan ini.
 
 Field yang TIDAK disebutkan di pesan ini -> null. Balas JSON:
-{"name": null, "location": null, "gender": null, "target_juz_per_hari": null, "motivasi_personal": null, "mulai_surat": null}`;
+{"name": null, "location": null, "gender": null, "cara_baca": null, "target_juz_per_hari": null, "mulai_surat": null}`;
 
   try {
     const completion = await groq.chat.completions.create({
@@ -126,67 +125,6 @@ Field yang TIDAK disebutkan di pesan ini -> null. Balas JSON:
     console.error('❌ Gagal extractDataOnboarding:', err.message);
     return {};
   }
-}
-
-/**
- * Generate pesan natural: terima kasih atas info yang baru masuk (kalau ada),
- * lalu tanya field berikutnya yang masih kosong, ngobrol bukan nge-form.
- */
-async function generateLanjutanOnboarding(namaUser, fieldBaruTerisi, fieldMasihKosong, pesanUserTerakhir) {
-  if (fieldMasihKosong.length === 0) return null; // sudah lengkap, dihandle terpisah
-
-  const labelField = {
-    name: 'nama panggilan',
-    location: 'domisili/kota',
-    gender: 'akhi atau ukhti',
-    target_juz_per_hari: 'target khatam (6 hari/3 hari/1 hari per juz)',
-    motivasi_personal: 'apa yang bikin semangat baca Qur an kalau lagi males',
-    mulai_surat: 'mau mulai tilawah dari surat apa (boleh skip, defaultnya dari awal)',
-  };
-
-  const fieldBerikutnya = labelField[fieldMasihKosong[0]];
-
-  const infoTargetKhatam = fieldBaruTerisi.includes('target_juz_per_hari')
-    ? '\n\nCATATAN KHUSUS: salah satu info yang baru masuk itu target_juz_per_hari. Kalau mau konfirmasi balik ke user, SEBUTKAN APA ADANYA dalam bentuk "1 juz per X hari" (misal target "6" = "1 juz tiap 6 hari, santai ya" / target "3" = "1 juz per 3 hari" / target "1" = "1 juz tiap hari, cepat nih"). JANGAN PERNAH menghitung ulang atau mengonversi ke bentuk lain (misal JANGAN bilang "berarti X juz sehari" atau "Y juz dalam seminggu") -- itu gampang kebalik dan salah hitung, cukup sebutkan temponya apa adanya.'
-    : '';
-
-  const prompt = `Kamu lagi kenalan santai sama ${namaUser || 'user baru'} lewat chat, ngumpulin info buat setup tilawah-nya (nama, domisili, gender akhi/ukhti, target khatam, motivasi, mulai dari surat apa).
-
-Pesan terakhir dari user: "${pesanUserTerakhir}"
-${fieldBaruTerisi.length > 0 ? `Info yang baru aja kamu dapet dari pesan itu: ${fieldBaruTerisi.join(', ')}.` : 'Belum ada info baru yang ketangkep dari pesan ini (mungkin kurang jelas).'}${infoTargetKhatam}
-
-Yang masih perlu kamu tanyakan berikutnya: ${fieldBerikutnya}.
-
-Buatkan SATU balasan singkat, ngobrol natural kayak temen kenalan -- KALAU ada info baru, respon dulu singkat (contoh: "wah dari Bandung ya" / "oke Rina, salam kenal!"), baru lanjut nanya hal berikutnya dengan santai, JANGAN kaku kayak form/kuesioner.
-KHUSUS kalau field berikutnya soal target khatam: jelaskan dulu singkat bahwa ini soal "butuh berapa hari buat nyelesain 1 juz" (biar tidak ambigu), lalu tampilkan 3 pilihannya sebagai list bernomor (1, 2, 3) biar user bisa jawab pakai angka ATAU tulisannya bebas, format persis begini di akhir pesanmu:
-1. 1 juz per 6 hari (santai)
-2. 1 juz per 3 hari (sedang)
-3. 1 juz per 1 hari (cepat)
-Balas HANYA isi pesannya, tanpa tanda kutip.`;
-
-  return await callGroqText(prompt, 300);
-}
-
-/**
- * CTA personal setelah onboarding selesai -- menyinggung balik data yang baru
- * dikasih user (motivasi, target) biar kerasa didengar, bukan cuma "data tercatat"
- * generik, lalu kasih tau next step konkret (reminder sholat bakal mulai, dll).
- */
-async function generateCTASetelahOnboarding(nama, motivasiPersonal, targetJuzPerHari, lokasi) {
-  const adaMotivasi = !!motivasiPersonal;
-
-  const instruksiArah = adaMotivasi
-    ? `Dia tadi bilang motivasi personalnya: "${motivasiPersonal}". Gunakan INI sebagai titik pancingan obrolan -- perdalam santai dari situ, kepoin dikit yang related ke motivasinya itu sendiri (bukan soal ibadah/tilawah-nya, tapi soal HAL ITU sendiri sebagai bagian hidupnya). Misal kalau motivasinya nyebut suatu barang/impian/orang/kebiasaan, tanya lebih jauh soal itu dengan nada santai dan penasaran kayak temen, bukan analisis serius.`
-    : `Dia tidak kasih motivasi personal spesifik, jadi tanya hal random soal dirinya sebagai orang (kesibukan, hobi, dll).`;
-
-  const prompt = `${nama} baru aja SELESAI onboarding sama kamu (Dawam) dan baru dikasih penjelasan soal cara kerja Dawam. Domisilinya di ${lokasi}.
-
-${instruksiArah}
-
-Buatkan SATU pesan PENDEK (1 kalimat saja, berupa pertanyaan), nada santai dan penasaran kayak temen ngobrol, BUKAN interogasi/formal. SAMA SEKALI JANGAN menyinggung sholat, tilawah, Qur'an, target khatam, ibadah, atau apapun yang berhubungan dengan fitur Dawam -- itu topik terpisah yang sudah selesai dibahas sebelumnya, ini murni obrolan kenalan personal.
-Balas HANYA isi pesannya, tanpa tanda kutip.`;
-
-  return await callGroqText(prompt, 300);
 }
 
 // ========== FUNGSI BARU PHASE 3: FITUR SOSIAL GRUP ==========
@@ -364,8 +302,6 @@ module.exports = {
   // phase 2 - parsing
   parseSuratAyatDariJawaban,
   extractDataOnboarding,
-  generateLanjutanOnboarding,
-  generateCTASetelahOnboarding,
 
   // phase 3 - sosial grup
   generateKalimatMotivasiRekapHarian,

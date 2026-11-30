@@ -2,6 +2,8 @@ const db = require('./db');
 const power = require('./power');
 const { JUMLAH_AYAT } = require('./surat');
 const notifikasi = require('./notifikasi');
+const progres = require('./progres');
+const jadwal = require('./jadwal');
 
 // Cooldown in-memory untuk tool yang menulis ke grup, supaya satu orang tidak bisa membuat bot
 // spam grup. cekCooldown = sisa ms (0 kalau boleh); tandaiCooldown dipanggil SETELAH berhasil kirim.
@@ -206,6 +208,20 @@ const TOOLS_PERSONAL = [
   {
     type: 'function',
     function: {
+      name: 'estimasi_khatam',
+      description: 'Hitung kapan user khatam dengan tempo sekarang, dan (kalau ada tujuan) tempo yang dibutuhkan. Panggil untuk pertanyaan seperti "kapan aku khatam", "bisa khatam sebelum Ramadhan?", "Ramadhan berapa hari lagi".',
+      parameters: {
+        type: 'object',
+        properties: {
+          sebelum: { type: 'string', description: 'Opsional: "ramadhan" atau tanggal tujuan YYYY-MM-DD.' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'kirim_alkahfi_lanjutan',
       description: 'Kirim satu kartu lanjutan Surat Al-Kahfi (posisinya terpisah dari khataman utama, tidak mengubahnya). Panggil kalau user membalas "kahfi" atau minta baca/lanjut Al-Kahfi, hari apa pun.',
       parameters: { type: 'object', properties: {}, required: [] },
@@ -279,6 +295,7 @@ const TOOLS_PERSONAL = [
           tawaran_tilawah_aktif: { type: 'boolean', description: 'Tawaran tilawah 10 menit setelah reminder sholat. false = tidak ditawarin tilawah sama sekali (reminder sholat tetap jalan kalau itu juga aktif).' },
           tawaran_alkahfi_aktif: { type: 'boolean', description: 'Tawaran baca Al-Kahfi tiap Jumat pagi.' },
           reminder_jumat_laki_aktif: { type: 'boolean', description: 'Reminder sholat Jumat khusus laki-laki (15 menit sebelum Dzuhur). Hanya relevan untuk user gender L.' },
+          tampil_di_rekap: { type: 'boolean', description: 'false = nama dan progres user tidak ditampilkan di rekap grup (dan tidak ditandai). true = tampil lagi.' },
           kartu_per_kirim: {
             type: 'integer',
             description: 'Berapa kartu dikirim tiap kali user bilang lanjut (1 sampai 10). 0 = otomatis mengikuti target.',
@@ -516,7 +533,7 @@ const TOOLS_GRUP = [
     type: 'function',
     function: {
       name: 'minta_rekap_harian',
-      description: 'Kirim pesan rekap harian progress grup (termasuk persen capaian dari target harian, dan otomatis nge-tag anggota yang belum baca sama sekali hari ini) ke grup ini SEKARANG JUGA. Panggil kalau ada yang eksplisit minta "kirim rekap harian", "berapa persen progress hari ini", "tag yang belum baca/belum tilawah hari ini", atau semacamnya -- beda dari get_rekap_progress_grup yang untuk pertanyaan spontan biasa tanpa perlu kirim pesan rekap terpisah.',
+      description: 'Kirim pesan rekap harian grup (siapa yang sudah tilawah beserta persennya, jumlah yang belum tanpa nama, dan target bersama) ke grup ini SEKARANG JUGA. Tidak menandai siapa pun. Panggil kalau ada yang minta "kirim rekap harian" atau "progress hari ini". Kalau yang diminta MENANDAI orang, pakai tag_anggota_grup.',
       parameters: { type: 'object', properties: {}, required: [] },
     },
   },
@@ -736,8 +753,10 @@ async function eksekusiLaporBacaanByAyat(args, konteks) {
   db.resetNoResponse(konteks.jid);
 
   const sisa = db.hitungSisaProgressUser(konteks.jid);
+  const pencapaian = hanyaPindah ? null : progres.teksPencapaian(akhir, kredit);
   return {
     sukses: true,
+    pencapaian,
     hanya_pindah: hanyaPindah,
     bacaan_bertambah: !hanyaPindah && kredit > 0,
     posisi_sebelumnya: posisiSebelumnya?.surat_ayat || null,
@@ -750,6 +769,7 @@ async function eksekusiLaporBacaanByAyat(args, konteks) {
     catatan_untuk_ai: (hanyaPindah
       ? `Posisi dipindah ke "${bacaanDitemukan.surat_ayat}" tanpa dihitung sebagai bacaan.`
       : `Tercatat sampai "${bacaanDitemukan.surat_ayat}". Sebutkan singkat, apresiasi, dan sebut progres hari ini dalam PERSEN APA ADANYA (jangan sebut angka kartu/halaman).`)
+      + (pencapaian ? ` Sampaikan juga: "${pencapaian}"` : '')
       + ' Bilang kalau keliru cukup balas "batal". Jangan mengajukan pertanyaan lain.',
   };
 }
@@ -967,6 +987,14 @@ async function eksekusiKirimTerjemahBacaan(_, konteks) {
   return await konteks.kirimTerjemahBacaan();
 }
 
+async function eksekusiEstimasiKhatam(args, konteks) {
+  return {
+    sukses: true,
+    ...progres.perkiraanKhatam(konteks.jid, args?.sebelum),
+    catatan_untuk_ai: 'Angka sudah final, jangan hitung ulang. Sebut sebagai perkiraan (tanggal Ramadhan bisa selisih satu hari). Kalau tempo yang dibutuhkan lebih cepat dari 1 juz per hari, sampaikan jujur dengan lembut. Jangan sebut angka kartu/halaman.',
+  };
+}
+
 async function eksekusiKirimAlkahfi(_, konteks) {
   const hasil = await konteks.kirimAlkahfi();
   if (!hasil.sukses) return hasil;
@@ -1046,6 +1074,7 @@ async function eksekusiAturFiturDawam(args, konteks) {
     }
     dataUntukDb.kartu_per_kirim = n;
   }
+  if (typeof dataUntukDb.tampil_di_rekap === 'boolean') dataUntukDb.tampil_di_rekap = dataUntukDb.tampil_di_rekap ? 1 : 0;
   for (const k of ['sholat_lima_waktu', 'reminder_sholat_aktif', 'tawaran_tilawah_aktif', 'tawaran_alkahfi_aktif', 'reminder_jumat_laki_aktif']) {
     if (typeof dataUntukDb[k] === 'boolean') dataUntukDb[k] = dataUntukDb[k] ? 1 : 0;
   }
@@ -1062,12 +1091,15 @@ async function eksekusiGetPengaturanUser(_, konteks) {
   const emoji = (aktif) => (aktif ? '✅' : '❌');
 
   const slot = notifikasi.bacaSlot(user.slot_pengingat);
-  const jadwal = (slot.length ? slot : notifikasi.SLOT_DEFAULT).map((s) => notifikasi.LABEL_SLOT[s]).join(' dan ');
+  const jadwalSapa = (slot.length ? slot : notifikasi.SLOT_DEFAULT).map((s) => notifikasi.LABEL_SLOT[s]).join(' dan ');
+  const wilayah = jadwal.koordinatLokasi(user.location);
   const ingatShalat = user.reminder_sholat_aktif !== 0;
   const limaWaktu = ingatShalat && user.sholat_lima_waktu === 1;
 
   const baris = [
-    `🕒 Dawam menyapa di waktu: ${jadwal}`,
+    `🕒 Dawam menyapa di waktu: ${jadwalSapa}`,
+    `📍 Waktu shalat mengikuti: ${wilayah.dikenali ? user.location : 'Jakarta (domisili belum dikenali)'}`,
+    `${emoji(user.tampil_di_rekap !== 0)} Nama tampil di rekap grup: ${user.tampil_di_rekap !== 0 ? 'ya' : 'tidak'}`,
     `${emoji(ingatShalat)} Ingatkan shalat di pesan harian: ${ingatShalat ? 'aktif' : 'nonaktif'}`,
     `${emoji(limaWaktu)} Pengingat shalat 5 waktu: ${limaWaktu ? 'aktif' : 'nonaktif'}`,
     `${emoji(user.tawaran_tilawah_aktif !== 0)} Tawaran tilawah: ${user.tawaran_tilawah_aktif !== 0 ? `aktif${user.bentuk_bacaan === 'reminder' ? ' (versi teks, tanpa kartu gambar)' : ' (kirim kartu gambar)'}` : 'nonaktif'}`,
@@ -1303,6 +1335,7 @@ const EKSEKUTOR_PERSONAL = {
   kirim_bacaan_lanjutan: eksekusiKirimBacaanLanjutan,
   kirim_terjemah_bacaan: eksekusiKirimTerjemahBacaan,
   kirim_alkahfi_lanjutan: eksekusiKirimAlkahfi,
+  estimasi_khatam: eksekusiEstimasiKhatam,
   batalkan_laporan_terakhir: eksekusiBatalkanLaporan,
   aktifkan_mode_terjemah_halangan: eksekusiAktifkanModeHalangan,
   nonaktifkan_mode_terjemah_halangan: eksekusiNonaktifkanModeHalangan,
@@ -1351,7 +1384,7 @@ async function eksekusiMintaRekapHarian(_, konteks) {
   return {
     sukses: true,
     jumlah_ditag: hasil.jidUntukMention.length,
-    catatan_untuk_ai: `Rekap harian (termasuk persen dari target, dan tag ke yang belum baca hari ini kalau ada) sudah terkirim sebagai pesan terpisah. JANGAN mengulang isi rekap/nama yang ditag lagi di balasanmu -- cukup balas singkat seperti "oke, rekapnya udah di atas ya 👆" atau semacamnya.`,
+    catatan_untuk_ai: `Rekap harian sudah terkirim sebagai pesan terpisah. JANGAN mengulang isinya -- cukup balas singkat seperti "oke, rekapnya udah di atas ya 👆".`,
   };
 }
 

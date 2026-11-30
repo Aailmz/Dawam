@@ -284,6 +284,19 @@ tambahKolomJikaBelumAda('users', 'info_jadwal_pada', 'TEXT'); // sudah diberi ta
 
 tambahKolomJikaBelumAda('users', 'kartu_per_kirim', 'INTEGER'); // pilihan user; kosong = ikut target
 
+tambahKolomJikaBelumAda('users', 'cara_baca', 'TEXT'); // jawaban onboarding: 'kartu' | 'reminder'
+tambahKolomJikaBelumAda('users', 'tampil_di_rekap', 'INTEGER DEFAULT 1'); // 0 = nama tidak ditampilkan di rekap grup
+
+// Riwayat jeda, supaya hari jeda yang sudah lewat tidak memutus hari beruntun.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS jeda_riwayat (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_jid TEXT NOT NULL,
+    dari TEXT NOT NULL,
+    sampai TEXT NOT NULL
+  )
+`);
+
 // Riwayat pencatatan bacaan (keadaan sebelum & sesudah), dipakai untuk "batal".
 db.exec(`
   CREATE TABLE IF NOT EXISTS bacaan_event (
@@ -696,8 +709,8 @@ function simpanFeedbackBerhenti(jid, isiFeedback) {
 
 // ========== ONBOARDING CONVERSATIONAL (phase 2) ==========
 
-const FIELD_ONBOARDING_WAJIB = ['name', 'location', 'gender', 'target_juz_per_hari', 'motivasi_personal', 'mulai_surat'];
-// mulai_surat sengaja TIDAK wajib -- kalau kosong, default mulai dari awal.
+const FIELD_ONBOARDING_WAJIB = ['name', 'location', 'gender', 'cara_baca', 'target_juz_per_hari'];
+// mulai_surat tidak ditanyakan: kalau user tidak menyebutnya, mulai dari awal.
 
 
 // Satu-satunya sumber kebenaran untuk opsi target yang valid -- dipakai di tools.js,
@@ -724,6 +737,7 @@ function updateUserFields(jid, data) {
     'name', 'location', 'gender', 'target_juz_per_hari', 'motivasi_personal', 'mulai_surat',
     'reminder_sholat_aktif', 'tawaran_tilawah_aktif', 'tawaran_alkahfi_aktif',
     'reminder_jumat_laki_aktif', 'bentuk_bacaan', 'sholat_lima_waktu', 'slot_pengingat', 'kartu_per_kirim',
+    'cara_baca', 'tampil_di_rekap',
   ];
   // Rapikan input teks dari AI sebelum divalidasi: nama/lokasi satu baris & dibatasi panjangnya
   // (nilai ini dimasukkan ke prompt), gender dinormalkan ke huruf besar.
@@ -743,7 +757,7 @@ function updateUserFields(jid, data) {
       console.log(`⚠️  target_juz_per_hari="${v}" tidak valid, diabaikan.`);
       return false;
     }
-    if (k === 'bentuk_bacaan' && !['kartu', 'reminder'].includes(v)) {
+    if ((k === 'bentuk_bacaan' || k === 'cara_baca') && !['kartu', 'reminder'].includes(v)) {
       console.log(`⚠️  bentuk_bacaan="${v}" tidak valid, diabaikan.`);
       return false;
     }
@@ -758,7 +772,18 @@ function updateUserFields(jid, data) {
 
 // ===== Jeda tilawah =====
 function setJedaSampai(jid, tanggalISOAtauNull) {
+  const hariIni = tanggalHariIniISO();
+  // Jeda yang masih berjalan dipotong dulu (diakhiri atau diganti yang baru).
+  db.prepare('UPDATE jeda_riwayat SET sampai = ? WHERE user_jid = ? AND sampai >= ?')
+    .run(tanggalMundurISO(1), jid, hariIni);
+  if (tanggalISOAtauNull) {
+    db.prepare('INSERT INTO jeda_riwayat (user_jid, dari, sampai) VALUES (?, ?, ?)').run(jid, hariIni, tanggalISOAtauNull);
+  }
   db.prepare('UPDATE users SET jeda_sampai = ? WHERE jid = ?').run(tanggalISOAtauNull ?? null, jid);
+}
+
+function getRiwayatJeda(jid) {
+  return db.prepare('SELECT dari, sampai FROM jeda_riwayat WHERE user_jid = ? AND sampai >= dari').all(jid);
 }
 
 // True kalau user (objek dari getUser) sedang jeda pada tanggal tsb (default hari ini).
@@ -1224,10 +1249,10 @@ function catatAktivitasGroup(groupJid, userJid, jenis, catatan = null) {
 // belum mulai baca" -- dua kondisi ini beda dan jangan ketukar, supaya AI tidak salah
 // bilang "belum mulai" untuk orang yang sebenarnya belum pernah kirim "dawam".
 function getRekapProgressGroup(groupJid) {
-  // User terdaftar yang sudah berhenti tidak ditampilkan / ditag di rekap.
+  // User terdaftar yang sudah berhenti atau minta namanya disembunyikan tidak ditampilkan / ditag.
   const anggotaJids = getAnggotaGroup(groupJid).filter((jid) => {
     const u = getUser(jid);
-    return !(u.is_registered === 1 && u.is_active === 0);
+    return !(u.is_registered === 1 && (u.is_active === 0 || u.tampil_di_rekap === 0));
   });
   return anggotaJids.map((jid) => {
     const user = getUser(jid);
@@ -1414,6 +1439,16 @@ function batalkanBacaanTerakhir(jid) {
   })();
 }
 
+// Sudahkah pesan proaktif berlabel ini (waktu sholat / 'jumat_laki') dikirim pada tanggal WIB tsb.
+function sudahDikirimPada(jid, label, tanggal) {
+  return !!db
+    .prepare(
+      `SELECT 1 FROM events WHERE user_jid = ? AND jenis IN ('PROAKTIF', 'PAMIT')
+       AND date(waktu, '+7 hours') = ? AND (detail = ? OR detail LIKE ? || '|%') LIMIT 1`
+    )
+    .get(jid, tanggal, label, label);
+}
+
 // ========== POWER USER & FEEDBACK ==========
 
 const KATEGORI_FEEDBACK = ['BUG', 'SARAN', 'KELUHAN', 'LAIN'];
@@ -1560,6 +1595,9 @@ function catatDigestTerkirim(jumlah) {
 }
 
 module.exports = {
+  getRiwayatJeda,
+  sudahDikirimPada,
+
   // histori & riwayat bacaan
   getHistoriAgent,
   catatDenganRiwayat,

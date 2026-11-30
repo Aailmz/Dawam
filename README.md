@@ -16,6 +16,17 @@ Aturannya ada di `notifikasi.js`. Pengingat shalat dan ajakan tilawah digabung j
 Pengingat shalat 5 waktu hanya untuk yang memintanya. Target hari ini tercapai atau sedang jeda: tidak ada
 ajakan tilawah. Pengingat Jumat laki-laki tetap pesan tersendiri.
 
+Waktunya mengikuti waktu shalat di domisili user (`jadwal.js`, library `adhan`, parameter Kemenag),
+dicek tiap menit dengan toleransi 20 menit. Domisili yang tidak dikenali dihitung sebagai Jakarta; tambah
+kota di tabel `KOTA`.
+
+## Rekap dan progres
+
+- `progres.js`: hari beruntun (jeda tidak memutus, satu hari bolong per 7 hari dimaafkan), ucapan selesai
+  surat/juz, rekap 7 hari pribadi (perintah `rekap`, dan otomatis hari Ahad), perkiraan khatam.
+- `rekap.js`: rekap grup hanya menyebut yang sudah tilawah, tanpa tag; user bisa menyembunyikan namanya.
+  Ditutup persen "khatam bareng" 7 hari terakhir.
+
 ## Jalur cepat tanpa AI
 
 Balasan yang maksudnya jelas dijawab `router.js`, sisanya diteruskan ke AI.

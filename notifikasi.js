@@ -53,10 +53,11 @@ function daftarSlotSapa(user, tingkat, jamAktif) {
 //   sholat  = pesan menyinggung shalat
 //   tilawah = pesan menawarkan tilawah
 //   kahfi   = pesan menawarkan Al-Kahfi (Jumat)
+//   rekap   = rekap 7 hari pribadi (Ahad, di sapaan terakhir hari itu, hanya user aktif)
 //   pamit   = pesan perpisahan satu kali untuk user yang lama sekali diam
 function rencanaPengingat({ user, slot, hariDiam, hariMinggu, hariIni, jamAktif = [], targetTercapai = false, jeda = false }) {
   const tingkat = tingkatUser(hariDiam);
-  const kosong = { tingkat, kirim: false, pamit: false, sholat: false, tilawah: false, kahfi: false };
+  const kosong = { tingkat, kirim: false, pamit: false, sholat: false, tilawah: false, kahfi: false, rekap: false };
   const daftar = daftarSlotSapa(user, tingkat, jamAktif);
 
   if (tingkat === 'TIDUR') {
@@ -73,7 +74,10 @@ function rencanaPengingat({ user, slot, hariDiam, hariMinggu, hariIni, jamAktif 
   const kahfi = giliran && hariMinggu === 5 && slot === daftar[0] && user.tawaran_alkahfi_aktif !== 0
     && user.tanggal_terakhir_alkahfi !== hariIni && !jeda;
 
-  return { ...kosong, kirim: sholat || tilawah || kahfi, sholat, tilawah, kahfi };
+  const rekap = giliran && tingkat === 'AKTIF' && hariMinggu === 0 && slot === daftar[daftar.length - 1]
+    && user.tawaran_tilawah_aktif !== 0 && !jeda;
+
+  return { ...kosong, kirim: sholat || tilawah || kahfi || rekap, sholat, tilawah, kahfi, rekap };
 }
 
 const pilih = (daftar, n) => daftar[Math.abs(n) % daftar.length];
@@ -90,7 +94,7 @@ const KALIMAT_AJAKAN = [
   'Kalau sempat, balas *lanjut* ya. Sedikit juga nggak apa-apa.',
 ];
 
-// info: { nama, posisi, persenHariIni, modeReminder, modeTerjemah, infoHaid, infoJadwal }
+// info: { nama, posisi, persenHariIni, streak, rekap, modeReminder, modeTerjemah, infoHaid, infoJadwal }
 function susunPesan(rencana, slot, info, variasi = 0) {
   const nama = info.nama || 'Sahabat Dawam';
 
@@ -107,6 +111,8 @@ function susunPesan(rencana, slot, info, variasi = 0) {
     if (rencana.tingkat === 'MULAI_DIAM') bagian.push('Beberapa hari ini belum ketemu, nggak apa-apa kok.');
     if (rencana.tingkat === 'DIAM') bagian.push('Sudah lama nih. Dawam sekarang menyapa dua kali seminggu saja biar nggak mengganggu.');
 
+    if (info.streak >= 3 && rencana.tingkat === 'AKTIF') bagian.push(`🔥 ${info.streak} hari beruntun, jaga terus ya.`);
+
     const persen = info.persenHariIni;
     if (persen > 0 && persen < 100) bagian.push(`Target hari ini sudah ${persen}%, tinggal ${100 - persen}% lagi.`);
     else if (info.posisi) bagian.push(`Bacaan terakhirmu: ${info.posisi}.`);
@@ -118,6 +124,8 @@ function susunPesan(rencana, slot, info, variasi = 0) {
     if (info.infoHaid) bagian.push('Kalau sedang haid, bilang saja ya. Nanti Dawam kirim terjemahnya saja.');
     if (rencana.tingkat !== 'AKTIF') bagian.push('Lagi sibuk atau uzur? Balas *jeda 3 hari*.');
   }
+
+  if (rencana.rekap && info.rekap) bagian.push(info.rekap);
 
   if (rencana.kahfi) bagian.push('Hari ini Jumat. Mau cicil Al-Kahfi? Balas *kahfi* ya.');
 

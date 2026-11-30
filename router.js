@@ -2,6 +2,7 @@
 // Modul ini tidak memegang socket: aksi kirim kartu dititipkan lewat deps dari index.js, pencatatan memakai
 // eksekutor tool yang sama dengan AI. Mengembalikan null berarti "serahkan ke AI".
 const db = require('./db');
+const progres = require('./progres');
 const { parseLaporan } = require('./parser');
 const { EKSEKUTOR_PERSONAL } = require('./tools');
 
@@ -35,6 +36,7 @@ function rapikan(teks) {
 
 const POLA = {
   menu: /^(menu|bantuan|help)$/,
+  rekap: /^(rekap|progres|progress)( (aku|ku|saya|pribadi|bacaanku))?$/,
   batal: /^(batal|batalkan|undo|hapus laporan( tadi| terakhir)?|batalkan laporan( tadi| terakhir)?)$/,
   kahfi: /^((al )?kahfi|alkahfi|(lanjut|baca) (al ?)?kahfi)$/,
   lanjut: /^(lanjut|lanjutkan|lanjut tilawah|lanjut( kartu)?( berikutnya)?|kirim kartu( berikutnya| lanjutan)?)$/,
@@ -53,6 +55,7 @@ const TEKS_MENU = `Yang bisa kamu kirim ke Dawam 📖
 *al mulk 1-30* : lapor bacaan
 *6 halaman* : lapor jumlah halaman
 *batal* : batalkan laporan terakhir
+*rekap* : lihat 7 hari terakhirmu
 *kahfi* : cicil Al-Kahfi
 *jeda 3 hari* : libur sementara
 *ingatkan habis maghrib saja* : atur waktu
@@ -74,6 +77,7 @@ function teksSetelahKartu(hasil, jid) {
   bagian.push(`${hasil.surat_ayat} sudah terkirim ✅`);
   const target = barisTarget(sisa.persen_target_hari_ini);
   if (target) bagian.push(target);
+  if (hasil.pencapaian) bagian.push(hasil.pencapaian);
   bagian.push('Balas *1* lanjut, *2* terjemah, *3* cukup');
   return bagian.join('\n\n');
 }
@@ -98,6 +102,11 @@ function teksCukup(jid) {
 }
 
 const sebut = (ref) => `${ref.surat} ${ref.ayat}`;
+
+function barisStreak(jid) {
+  const n = progres.hitungStreak(jid);
+  return n >= 2 ? `🔥 ${n} hari beruntun` : null;
+}
 
 // Argumen eksekutor lapor dari hasil parser. null = tidak bisa dipetakan ke kartu.
 function argumenLaporan(laporan) {
@@ -141,6 +150,9 @@ async function catatAyat(jid, args, konteksTool) {
   const bagian = [hasil.bacaan_bertambah ? `Tercatat ✅ ${label}` : `${label} sudah pernah tercatat, jadi nggak dihitung dua kali 👍`];
   const target = barisTarget(hasil.persen_target_hari_ini);
   if (target) bagian.push(target);
+  if (hasil.pencapaian) bagian.push(hasil.pencapaian);
+  const streak = hasil.bacaan_bertambah ? barisStreak(jid) : null;
+  if (streak) bagian.push(streak);
   if (hasil.kartu_berikutnya_melanjutkan_kartu_ini) bagian.push('Kalau balas *lanjut*, Dawam kirim sisa bagian itu dulu.');
   bagian.push('Keliru? Balas *batal*.');
   return bagian.join('\n\n');
@@ -158,6 +170,7 @@ async function jawabCepat(jid, teksAsli, deps, giliranId) {
   const konteksTool = { jid, giliranId };
 
   if (POLA.menu.test(t)) return TEKS_MENU;
+  if (POLA.rekap.test(t)) return progres.rekapPribadi(jid);
 
   if (konteks?.jenis === 'LOMPAT') {
     const tertunda = konteks.data; // argumen laporan yang belum dicatat
@@ -228,7 +241,7 @@ async function jawabCepat(jid, teksAsli, deps, giliranId) {
     if (!hasil.sukses) return null;
     hapusKonteks(jid);
     const target = barisTarget(hasil.persen_target_hari_ini);
-    return [`Tercatat ✅ ${laporan.jumlah} halaman`, target, 'Keliru? Balas *batal*.'].filter(Boolean).join('\n\n');
+    return [`Tercatat ✅ ${laporan.jumlah} halaman`, target, barisStreak(jid), 'Keliru? Balas *batal*.'].filter(Boolean).join('\n\n');
   }
   const args = argumenLaporan(laporan);
   return args ? catatAyat(jid, args, konteksTool) : null;
