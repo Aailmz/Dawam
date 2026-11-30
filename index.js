@@ -19,6 +19,7 @@ const {
 const qrcode = require('qrcode-terminal');
 const cron = require('node-cron');
 const path = require('path');
+const fs = require('fs');
 const {
   getUser,
   setUserState,
@@ -45,7 +46,6 @@ const {
   sudahKhatamSetelahWrap,
   sudahKhatamSetelahKirim,
   hitungPersenMingguan,
-  incrementNoResponse,
   resetNoResponse,
   setWaktuTawaranTerakhir,
   // onboarding conversational
@@ -78,9 +78,17 @@ const {
   // tanggal WIB
   tanggalHariIniISO,
   tanggalMundurISO,
-  // koneksi SQLite mentah (dipakai getBacaanAlkahfiByUrutan)
+  // aktivitas & events
+  catatInteraksi,
+  hitungHariDiam,
+  getJamAktifUser,
+  tandaiPamit,
+  tandaiInfoJadwal,
+  catatEvent,
+  // koneksi SQLite mentah (dipakai getBacaanAlkahfiByUrutan & backup)
   db,
 } = require('./db');
+const notifikasi = require('./notifikasi');
 const groqAI = require('./groq');
 const {
   toolsPersonalUntuk,
@@ -94,13 +102,17 @@ const { buatPromptPersonal, buatPromptGrup } = require('./prompts');
 
 // ========== KONFIGURASI ==========
 
-const JEDA_TAWARAN_MS = 10 * 60 * 1000; // 1 menit (prototype)
-const AMBANG_SILENT_JAM = 6; // silent user dianggap no-response setelah 6 jam (§7.3)
-const INTERVAL_CRON_SILENT = '0 */3 * * *'; // tiap 3 jam
 const INTERVAL_CRON_MOTIVASI_GROUP = '0 16 * * 5'; // tiap Jumat jam 16:00, rekap MINGGUAN ke grup aktif (bukan ajakan kosong lagi)
 const INTERVAL_CRON_REKAP_HARIAN = '0 20 * * *'; // tiap hari jam 20:00, rekap progress ke grup aktif
 const INTERVAL_CRON_LELANG_ISYA = '0 19 * * *'; // tiap hari jam 19:00 (bareng jadwal Isya), tawaran lelang card ke grup
-const INTERVAL_CRON_ALKAHFI_JUMAT = '0 5 * * 5'; // tiap Jumat jam 5 pagi, tawaran mulai cicilan Al-Kahfi
+const INTERVAL_CRON_BACKUP = '30 2 * * *'; // tiap hari jam 02:30, backup database
+
+// Jeda antar pengiriman broadcast supaya tidak beruntun (acak 2-5 detik). DAWAM_JEDA_KIRIM_MS untuk test.
+const jedaAntarKirimMs = () =>
+  process.env.DAWAM_JEDA_KIRIM_MS !== undefined
+    ? Number(process.env.DAWAM_JEDA_KIRIM_MS) || 0
+    : 2000 + Math.floor(Math.random() * 3000);
+const BACKUP_DISIMPAN = 14; // jumlah file backup harian yang dipertahankan
 
 const JADWAL_SHOLAT = {
   subuh: { jam: 4, menit: 5 },
@@ -149,19 +161,7 @@ function getRegisteredTargets() {
     .map((u) => u.jid);
 }
 
-// ========== PESAN STATIS (fallback kalau AI gagal) ==========
-
-const PESAN_REMINDER_SHOLAT = {
-  subuh: 'Assalamu\'alaikum 🌙\nWaktu Subuh telah tiba. Yuk, mulai hari dengan sujud pertama kita kepada Allah ﷻ.\n\n"Dan dirikanlah shalat, sesungguhnya shalat itu mencegah dari (perbuatan-perbuatan) keji dan mungkar." (QS. Al-Ankabut: 45)',
-  dzuhur: 'Assalamu\'alaikum ☀️\nWaktu Dzuhur telah tiba. Mari sejenak rehat dari aktivitas untuk menghadap Allah ﷻ.',
-  ashar: 'Assalamu\'alaikum 🌤️\nWaktu Ashar telah tiba. Jangan sampai terlewat, Sahabat Dawam.',
-  maghrib: 'Assalamu\'alaikum 🌆\nWaktu Maghrib telah tiba. Saatnya berhenti sejenak dan kembali mengingat-Nya.',
-  isya: 'Assalamu\'alaikum 🌃\nWaktu Isya telah tiba. Tutup hari ini dengan shalat dan doa terbaik.',
-};
-
-
-const PESAN_TAWARAN_NGAJI_TEMPLATE = (nama) =>
-  `Semoga shalatnya diterima Allah ﷻ 🤲\n\n${nama}, sudah siap lanjut tilawah hari ini? Yuk sisihkan sedikit waktu untuk membaca Al-Qur'an 📖\n\nBalas *"ya"* untuk lanjut membaca, atau *"nanti"* kalau belum sempat.`;
+// ========== PESAN STATIS ==========
 
 const CAPTION_KARTU_ARAB = (suratAyat) => suratAyat;
 const CAPTION_KARTU_TERJEMAH = (suratAyat) => `Terjemah: ${suratAyat}`;
@@ -174,7 +174,7 @@ const PESAN_AGENT_GANGGUAN =
   'Maaf, Dawam lagi ada gangguan sebentar 🙏 Coba kirim lagi pesanmu dalam beberapa saat ya, Sahabat.';
 
 const PESAN_SELAMAT_DATANG =
-  'Assalamu\'alaikum warahmatullahi wabarakatuh 🌙\n\nSelamat datang di *Dawam*, teman harianmu untuk istiqomah shalat dan tilawah Al-Qur\'an.\n\nMulai sekarang, Dawam akan mengingatkanmu di setiap waktu shalat dan menemanimu tilawah sedikit demi sedikit, tanpa beban.\n\n"Sebaik-baik amalan di sisi Allah adalah yang dikerjakan secara terus-menerus (dawam), walaupun sedikit." (HR. Bukhari & Muslim)\n\nBarakallahu fiik, Sahabat Dawam 🤍';
+  'Assalamu\'alaikum warahmatullahi wabarakatuh 🌙\n\nSelamat datang di *Dawam*, teman harianmu untuk istiqomah shalat dan tilawah Al-Qur\'an.\n\nMulai sekarang, Dawam akan menemanimu tilawah sedikit demi sedikit, tanpa beban. Yang penting rutin, walaupun sedikit.\n\nBarakallahu fiik, Sahabat Dawam 🤍';
 
 const PESAN_PEMBUKA_ONBOARDING =
   'Sebelum lanjut, kenalan dulu yuk 😊 Nama panggilannya siapa, dan domisili di mana?';
@@ -196,7 +196,7 @@ const PESAN_ONBOARDING_SELESAI_TEMPLATE = (nama, lokasi, target) =>
   `Siap, ${nama}! Dawam sudah catat domisilimu di ${lokasi}, dengan target khatam 1 juz per ${target} hari 📍`;
 
 const PESAN_PERKENALAN_PERAN =
-  'Sedikit cerita soal Dawam ya 🤍\n\nSetiap hari, aku bakal ingetin kamu pas waktu shalat tiba. Nggak lama-lama, cuma pengingat sederhana biar nggak kelewat.\n\nSelepas itu, aku juga bakal nanya apakah kamu mau lanjut tilawah sedikit. Nggak ada paksaan, kalau lagi sibuk atau belum sempat, bilang aja "nanti", aku nggak akan maksa 😊\n\nKalau kamu bilang mau, aku kirimin bacaan lanjutannya, dari kartu terakhir yang udah kamu baca. Pelan-pelan aja, yang penting konsisten.\n\nOh iya, kamu juga bisa nanya aku kapan aja kok. Soal progress bacaanmu, mau lanjut baca, atau sekadar cerita. Yuk kita mulai perjalanan ini bareng-bareng, semoga Allah mudahkan 🌙';
+  'Sedikit cerita soal Dawam ya 🤍\n\nAku bakal menyapa maksimal dua kali sehari, di waktu Subuh dan Maghrib, buat ngingetin shalat sekalian ngajak tilawah. Mau ganti jamnya, atau diingatkan shalat 5 waktu, tinggal bilang aja.\n\nNggak ada paksaan, kalau lagi sibuk atau belum sempat, bilang aja "nanti" 😊\n\nKalau kamu bilang mau, aku kirimin bacaan lanjutannya, dari kartu terakhir yang udah kamu baca. Pelan-pelan aja, yang penting konsisten.\n\nOh iya, kamu juga bisa nanya aku kapan aja kok. Soal progress bacaanmu, mau lanjut baca, atau sekadar cerita. Yuk kita mulai perjalanan ini bareng-bareng, semoga Allah mudahkan 🌙';
 
 const KEYWORD_AKTIVASI = 'dawam';
 
@@ -259,11 +259,10 @@ async function startBot() {
         });
 
       setupScheduler();
-      setupSilentUserChecker();
       setupGroupMotivasiScheduler();
       //setupRekapHarianScheduler();
       setupLelangIsyaScheduler();
-      setupAlkahfiJumatScheduler();
+      setupBackupScheduler();
       setupReminderJumatLakiScheduler();
       setupFeedbackDigestScheduler();
       printHelp();
@@ -438,14 +437,29 @@ function jalankanBerurutan(kunci, tugas) {
 }
 
 // Jalankan fn untuk tiap jid; kegagalan satu user dicatat, tidak membatalkan user lainnya.
+// Kalau fn mengembalikan true (benar-benar mengirim pesan), beri jeda sebelum user berikutnya.
 async function untukSetiapJid(label, daftarJid, fn) {
   for (const jid of daftarJid) {
     try {
-      await fn(jid);
+      if ((await fn(jid)) === true) await tunggu(jedaAntarKirimMs());
     } catch (err) {
       console.error(`❌ ${label} gagal untuk ${jid}:`, err.message);
+      catatEvent(jid, 'KIRIM_GAGAL', `${label}: ${err.message}`.slice(0, 200));
+      peringatkanOperator('kirim', `${label} gagal terkirim. ${err.message}`);
     }
   }
+}
+
+// Kabari operator kalau ada yang rusak, maksimal sekali per jam per jenis gangguan.
+const peringatanTerakhir = new Map();
+function peringatkanOperator(jenis, teks) {
+  const operator = power.operatorJid();
+  if (!operator || !sock) return;
+  if (Date.now() - (peringatanTerakhir.get(jenis) || 0) < 60 * 60 * 1000) return;
+  peringatanTerakhir.set(jenis, Date.now());
+  Promise.resolve(sock.sendMessage(operator, { text: `⚠️ Dawam: ${teks}`.slice(0, 500) })).catch((err) =>
+    console.error('❌ Gagal mengirim peringatan ke operator:', err.message)
+  );
 }
 
 // Pembungkus cron: error di dalam satu eksekusi dicatat, tidak jadi unhandled rejection.
@@ -568,6 +582,7 @@ async function handleIncomingMessage(jid, textAsli, textLower) {
     if (textLower === KEYWORD_AKTIVASI) {
       registerUser(jid);
       setUserState(jid, 'ONBOARDING');
+      catatInteraksi(jid);
 
       // Auto-link ke grup sosial kalau user ini sudah dikenal sebagai anggota
       // suatu grup aktif (dari roster Baileys), walau belum pernah chat di grup itu.
@@ -607,25 +622,18 @@ async function handleIncomingMessage(jid, textAsli, textLower) {
     }
   }
 
-    // ONBOARDING tetap state machine terpisah, tidak lewat agent.
+  catatInteraksi(jid);
+  catatEvent(jid, 'BALAS');
+
+  // ONBOARDING tetap state machine terpisah, tidak lewat agent.
   if (state === 'ONBOARDING') {
     await handleOnboardingTurn(jid, textAsli);
     return;
   }
 
-    // Jumat Al-Kahfi: state machine sederhana terpisah dari agent, mirip ONBOARDING.
-  if (state === 'WAITING_KONFIRMASI_ALKAHFI') {
-    const intent = await groqAI.parseIntentJawaban(textAsli);
-    if (intent === 'YA') {
-      await kirimCardAlkahfiLanjutan(jid);
-    }
-    setUserState(jid, 'IDLE');
-    return;
-  }
-
   // State dari alur tanya-jawab lama (sebelum agent) tidak lagi dipakai oleh fitur apa pun: lepas
   // dan serahkan pesannya ke agent, supaya user tidak terjebak di jalur lama.
-  if (['WAITING_LANJUT_SESI', 'WAITING_CONFIRM', 'WAITING_CONFIRM_TERJEMAH'].includes(state)) {
+  if (['WAITING_LANJUT_SESI', 'WAITING_CONFIRM', 'WAITING_CONFIRM_TERJEMAH', 'WAITING_KONFIRMASI_ALKAHFI'].includes(state)) {
     setUserState(jid, 'IDLE');
     user.state = 'IDLE';
   }
@@ -641,6 +649,7 @@ async function handleIncomingMessage(jid, textAsli, textLower) {
     jid,
     kirimBacaanLanjutan: () => kirimBacaanLanjutanUntukAgent(jid),
     kirimTerjemahBacaan: () => kirimTerjemahBacaanUntukAgent(jid),
+    kirimAlkahfi: () => kirimCardAlkahfiLanjutan(jid),
     kirimKeGrup: async (targetGroupJid, text) => {
       try {
         await sock.sendMessage(targetGroupJid, { text });
@@ -669,6 +678,8 @@ async function handleIncomingMessage(jid, textAsli, textLower) {
 
   if (hasil.error || !hasil.jawabanFinal) {
     console.log(`⚠️  Agent gagal/kosong untuk ${jid}: ${hasil.error}`);
+    catatEvent(jid, 'AI_GAGAL', String(hasil.error).slice(0, 200));
+    peringatkanOperator('ai', `AI gagal menjawab. ${hasil.error}`);
     await sock.sendMessage(jid, { text: PESAN_AGENT_GANGGUAN });
     return;
   }
@@ -746,6 +757,7 @@ async function handleOnboardingTurn(jid, text) {
 
 async function selesaikanOnboarding(jid, nama, lokasi, target) {
   setUserState(jid, 'IDLE');
+  tandaiInfoJadwal(jid); // user baru sudah diberi tahu jadwal lewat perkenalan di bawah
   await kirimPesan(jid, PESAN_ONBOARDING_SELESAI_TEMPLATE(nama, lokasi, target));
   await kirimPesan(jid, PESAN_PERKENALAN_PERAN, 1500);
 
@@ -781,6 +793,8 @@ async function kirimGambarBacaanMentah(jid, bacaan, jenis) {
     return true;
   } catch (err) {
     console.error(`❌ Gagal kirim bacaan ${jenis} (agent):`, err.message);
+    catatEvent(jid, 'KARTU_GAGAL', `${relPath}: ${err.message}`.slice(0, 200));
+    peringatkanOperator('kartu', `Kartu ${relPath} gagal terkirim. ${err.message}`);
     return false;
   }
 }
@@ -1007,137 +1021,67 @@ async function kirimTawaranLelangKeGrup(groupJid) {
 
 
 
-// ========== §7: COUNTER TIDAK BACA + PESAN MOTIVASI ==========
+// ========== PESAN PROAKTIF HARIAN (aturan di notifikasi.js) ==========
 
-
-async function kirimPesanSetelah3xTidakBaca(jid) {
+// Satu-satunya pesan harian ke user: pengingat shalat dan tawaran tilawah digabung. Frekuensinya turun
+// sendiri kalau user lama tidak membalas. Return true kalau ada pesan yang terkirim.
+async function kirimPengingat(slot, jid, sekarang = new Date()) {
   const user = getUser(jid);
-  const nama = getUserName(jid) || 'Sahabat Dawam';
+  if (user.is_registered !== 1 || user.is_active !== 1 || user.state === 'ONBOARDING') return false;
 
-  if (user.gender === 'P' && user.mode_baca_arab_saja === 1) {
-    let pesanHalangan = await groqAI.generateTawaranModeHalangan(nama);
-    if (pesanHalangan) await sock.sendMessage(jid, { text: pesanHalangan });
-  }
-
-  let pesan = await groqAI.generatePesanSetelah3xTidakBaca(nama, user.motivasi_personal);
-  if (!pesan) {
-    pesan = `${nama}, Dawam notice kamu belum sempat tilawah beberapa kali terakhir 🤍 Ga apa-apa, boleh cerita lagi sibuk apa? Semangat terus ya, pelan-pelan juga gapapa.`;
-  }
-  await sock.sendMessage(jid, { text: pesan });
-  simpanChatHistory(jid, 'assistant', pesan);
-
-  setUserState(jid, 'WAITING_ALASAN_TIDAK_BACA');
-  resetNoResponse(jid);
-  console.log(`✅ Pesan 3x-tidak-baca terkirim ke ${jid}, counter direset.`);
-}
-
-// ---- §7.3: Cron pengecekan silent user ----
-let silentCheckerSudahDiset = false;
-
-function setupSilentUserChecker() {
-  if (silentCheckerSudahDiset) return;
-  silentCheckerSudahDiset = true;
-
-  jadwalkan(INTERVAL_CRON_SILENT, async () => {
-    console.log('\n🔍 Menjalankan pengecekan silent user...');
-    const ambangMs = AMBANG_SILENT_JAM * 60 * 60 * 1000;
-    const sekarang = Date.now();
-
-    const silentUsers = getAllUsers().filter((u) => {
-      // User yang sudah berhenti / belum terdaftar tidak lagi ditawari apa pun, jadi tidak
-      // boleh dianggap "silent" (kalau tidak, pesan "3x tidak baca" terus terkirim ke mereka).
-      if (u.is_registered !== 1 || u.is_active !== 1 || u.state === 'ONBOARDING') return false;
-      if (sedangJeda(u)) return false; // lagi jeda tilawah: bukan "tidak merespons"
-      if (!u.waktu_tawaran_terakhir) return false;
-      if (u.sudah_lapor_sesi_ini === 1) return false; // sudah ada aktivitas sejak ditawari, bukan silent
-      const waktuTawaran = new Date(u.waktu_tawaran_terakhir).getTime();
-      return sekarang - waktuTawaran > ambangMs;
-    });
-
-    await untukSetiapJid('Cek silent', silentUsers.map((u) => u.jid), async (jid) => {
-      incrementNoResponse(jid);
-      console.log(`⏳ User ${jid} dianggap silent, counter naik.`);
-
-      const userTerbaru = getUser(jid);
-      if (userTerbaru.consecutive_no_response >= 3) {
-        await kirimPesanSetelah3xTidakBaca(jid);
-      }
-    });
-
-    if (silentUsers.length === 0) {
-      console.log('(Tidak ada silent user saat ini)');
-    }
+  const hariIni = tanggalHariIniISO();
+  const progres = hitungSisaProgressUser(jid);
+  const targetTercapai = progres.ada_target
+    ? progres.status !== 'DI_BAWAH_PACE'
+    : user.tanggal_terakhir_baca === hariIni;
+  const rencana = notifikasi.rencanaPengingat({
+    user,
+    slot,
+    hariDiam: hitungHariDiam(user),
+    hariMinggu: sekarang.getDay(),
+    hariIni,
+    jamAktif: getJamAktifUser(jid),
+    targetTercapai,
+    jeda: sedangJeda(user),
   });
 
-  console.log(`🕒 Silent user checker diset, jalan tiap 3 jam (ambang ${AMBANG_SILENT_JAM} jam diam).`);
-}
-
-// ========== FUNGSI-FUNGSI TRIGGER REMINDER PERSONAL ==========
-
-async function kirimReminderSholat(waktuSholat, jid) {
-  if (!PESAN_REMINDER_SHOLAT[waktuSholat]) {
-    console.log(`⚠️  Waktu sholat "${waktuSholat}" tidak dikenali.`);
-    return;
+  // Jumat: laki-laki sudah dapat pengingat Jumat, tidak perlu pengingat shalat Dzuhur lagi.
+  if (slot === 'dzuhur' && sekarang.getDay() === 5 && user.gender === 'L' && user.reminder_jumat_laki_aktif !== 0) {
+    rencana.sholat = false;
+    rencana.kirim = rencana.pamit || rencana.tilawah || rencana.kahfi;
   }
+  if (!rencana.kirim) return false;
 
-  getOrCreateUser(jid);
-  const user = getUser(jid);
-  if (user.state === 'ONBOARDING') {
-    console.log(`(User ${jid} masih onboarding, reminder dilewati.)`);
-    return;
-  }
-  if (user.reminder_sholat_aktif === 0) {
-    console.log(`(Reminder sholat nonaktif untuk ${jid}, dilewati.)`);
-    return;
-  }
-
-  const nama = getUserName(jid) || 'Sahabat Dawam';
-
-  let pesan = await groqAI.generateReminderSholat(waktuSholat, nama);
-  if (!pesan) {
-    console.log('⚠️  AI gagal/kosong, pakai template statis sebagai fallback.');
-    pesan = PESAN_REMINDER_SHOLAT[waktuSholat];
-  }
+  const bacaan = getBacaanByUrutan(user.last_sent_bacaan_id);
+  const infoJadwal = !rencana.pamit && !user.info_jadwal_pada
+    && !user.slot_pengingat && user.sholat_lima_waktu !== 1;
+  const pesan = notifikasi.susunPesan(
+    rencana,
+    slot,
+    {
+      nama: user.name,
+      posisi: bacaan?.surat_ayat || null,
+      persenHariIni: progres.persen_target_hari_ini ?? null,
+      modeReminder: user.bentuk_bacaan === 'reminder',
+      modeTerjemah: user.mode_baca_arab_saja === 0,
+      infoHaid: user.gender === 'P' && !user.waktu_tawaran_terakhir,
+      infoJadwal,
+    },
+    sekarang.getDate() + notifikasi.NAMA_SLOT.indexOf(slot)
+  );
 
   await sock.sendMessage(jid, { text: pesan });
   simpanChatHistory(jid, 'assistant', pesan);
-  console.log(`✅ Reminder ${waktuSholat} terkirim ke ${jid}`);
-
-  if (user.tawaran_tilawah_aktif === 0) {
-    console.log(`(Tawaran tilawah nonaktif untuk ${jid}, dilewati.)`);
-    return;
+  if (rencana.pamit) tandaiPamit(jid);
+  if (infoJadwal) tandaiInfoJadwal(jid);
+  if (rencana.tilawah) {
+    setSudahLaporSesiIni(jid, false);
+    setWaktuTawaranTerakhir(jid, sekarang.toISOString());
   }
-
-  console.log(`⏳ Menjadwalkan tawaran ngaji dalam ${JEDA_TAWARAN_MS / 1000} detik...`);
-  setTimeout(() => {
-    kirimTawaranNgaji(jid).catch((err) => console.error(`❌ Gagal kirim tawaran ngaji ke ${jid}:`, err.message));
-  }, JEDA_TAWARAN_MS);
-}
-
-async function kirimTawaranNgaji(jid) {
-  const user = getUser(jid);
-  // Tawaran dijadwalkan 10 menit setelah reminder; kalau sejak itu user berhenti/masih onboarding, lewati.
-  if (user.is_active === 0 || user.state === 'ONBOARDING' || sedangJeda(user)) return;
-  const nama = getUserName(jid) || 'Sahabat Dawam';
-
-  const belumPernahDitawarkanMode = user.gender === 'P' && !user.waktu_tawaran_terakhir;
-
-  let pesan;
-  if (belumPernahDitawarkanMode) {
-    pesan = await groqAI.generateTawaranNgajiUntukP(nama);
-  } else {
-    pesan = await groqAI.generateTawaranNgaji(nama);
-  }
-  if (!pesan) {
-    console.log('⚠️  AI gagal/kosong, pakai template statis sebagai fallback.');
-    pesan = PESAN_TAWARAN_NGAJI_TEMPLATE(nama);
-  }
-
-  await sock.sendMessage(jid, { text: pesan });
-  simpanChatHistory(jid, 'assistant', pesan);
-  setSudahLaporSesiIni(jid, false);
-  setWaktuTawaranTerakhir(jid, new Date().toISOString());
-  console.log(`✅ Tawaran ngaji terkirim ke ${jid}, menunggu balasan (via agent)...`);
+  const isi = ['pamit', 'sholat', 'tilawah', 'kahfi'].filter((k) => rencana[k]).join('+');
+  catatEvent(jid, rencana.pamit ? 'PAMIT' : 'PROAKTIF', `${slot}|${rencana.tingkat}|${isi}`);
+  console.log(`✅ Pengingat ${slot} (${rencana.tingkat}: ${isi}) terkirim ke ${jid}`);
+  return true;
 }
 
 // ========== REMINDER JUMAT KHUSUS LAKI-LAKI (poin 5) ==========
@@ -1146,10 +1090,12 @@ async function kirimTawaranNgaji(jid) {
 
 async function kirimReminderJumatLaki(jid) {
   const nama = getUserName(jid) || 'Sahabat Dawam';
-  const teks = `Assalamu'alaikum, ${nama} 🕌\n\n15 menit lagi menuju waktu sholat Jumat. Yuk bersiap, segerakan ke masjid ya, Akhi.\n\n"Hai orang-orang beriman, apabila diseru untuk menunaikan shalat Jum'at, maka bersegeralah kamu kepada mengingat Allah." (QS. Al-Jumu'ah: 9)`;
+  const teks = `Assalamu'alaikum, ${nama} 🕌\n\n15 menit lagi menuju waktu sholat Jumat. Yuk bersiap, segerakan ke masjid ya, Akhi.`;
   await sock.sendMessage(jid, { text: teks });
   simpanChatHistory(jid, 'assistant', teks);
+  catatEvent(jid, 'PROAKTIF', 'jumat_laki');
   console.log(`✅ Reminder Jumat (laki-laki) terkirim ke ${jid}`);
+  return true;
 }
 
 let reminderJumatLakiSchedulerSudahDiset = false;
@@ -1172,7 +1118,8 @@ function setupReminderJumatLakiScheduler() {
     console.log('\n🕌 Mengirim reminder Jumat (laki-laki)...');
     const targets = getAllUsers().filter(
       (u) => u.is_registered === 1 && u.is_active === 1 && u.state !== 'ONBOARDING' && u.gender === 'L' && u.reminder_jumat_laki_aktif !== 0
-    ); // <-- tambahan filter reminder_jumat_laki_aktif
+        && notifikasi.tingkatUser(hitungHariDiam(u)) !== 'TIDUR'
+    );
     if (targets.length === 0) {
       console.log('⚠️  Tidak ada user laki-laki teraktivasi, reminder Jumat dilewati.');
       return;
@@ -1253,6 +1200,7 @@ async function handleIncomingGroupMessage(groupJid, senderJid, text, message) {
   const senderJidTernormalisasi = await resolveSenderJidViaGroupMetadata(groupJid, senderJid);
   tambahAnggotaGroup(groupJid, senderJidTernormalisasi);
   setGroupSosialJikaBelumAda(senderJidTernormalisasi, groupJid);
+  catatInteraksi(senderJidTernormalisasi);
   await routeGroupMessage(groupJid, senderJidTernormalisasi, text);
 }
 async function routeGroupMessage(groupJid, senderJid, text) {
@@ -1297,6 +1245,8 @@ async function routeGroupMessage(groupJid, senderJid, text) {
 
   if (hasil.error || !hasil.jawabanFinal) {
     console.log(`⚠️  Agent grup gagal/kosong untuk ${groupJid}: ${hasil.error}`);
+    catatEvent(groupJid, 'AI_GAGAL', String(hasil.error).slice(0, 200));
+    peringatkanOperator('ai', `AI gagal menjawab di grup. ${hasil.error}`);
     await sock.sendMessage(groupJid, { text: PESAN_AGENT_GANGGUAN });
     return;
   }
@@ -1320,7 +1270,7 @@ function formatRekapMingguanTerstruktur(groupJid) {
 
   for (const jid of anggotaJids) {
     const user = getUser(jid);
-    if (user.is_registered !== 1) continue;
+    if (user.is_registered !== 1 || user.is_active === 0) continue;
 
     const logMingguIni = getLogBacaanHarianRange(jid, tanggalMulaiISO, tanggalSelesai);
     const totalKartu = logMingguIni.reduce((acc, l) => acc + l.jumlah_kartu, 0);
@@ -1569,17 +1519,6 @@ function getBacaanAlkahfiByUrutan(urutan) {
   const row = db.prepare('SELECT * FROM bacaan WHERE urutan = ? AND surat_ayat LIKE ?').get(urutan, 'Al-Kahf%');
   return row || null;
 }
-// (db di atas = koneksi SQLite mentah yang di-import dari ./db; sebelumnya tidak di-import
-// sehingga membalas "ya" ke tawaran Al-Kahfi memicu ReferenceError.)
-async function kirimTawaranAlkahfi(jid) {
-  const user = getUser(jid);
-  const nama = getUserName(jid) || 'Sahabat Dawam';
-  const teks = `Selamat hari Jumat, ${nama} 🤍 Yuk sisihkan waktu buat baca Surat Al-Kahfi hari ini, dicicil pelan-pelan juga gapapa. Balas *"ya"* kalau mau dikirimkan lanjutannya sekarang.`;
-  await sock.sendMessage(jid, { text: teks });
-  simpanChatHistory(jid, 'assistant', teks);
-  setUserState(jid, 'WAITING_KONFIRMASI_ALKAHFI');
-  console.log(`✅ Tawaran Al-Kahfi terkirim ke ${jid}`);
-}
 
 async function kirimCardAlkahfiLanjutan(jid) {
   const user = getUser(jid);
@@ -1595,13 +1534,17 @@ async function kirimCardAlkahfiLanjutan(jid) {
     nextUrutan = bacaan.urutan;
   }
 
+  // Mode terjemah-saja (haid): kirim terjemahnya, sama seperti bacaan harian.
+  const pathGambar = user.mode_baca_arab_saja === 0 ? pathIndoDariKode(bacaan.kode) : pathArabDariKode(bacaan.kode);
   try {
     await sock.sendMessage(jid, {
-      image: { url: path.join(__dirname, pathArabDariKode(bacaan.kode)) },
+      image: { url: path.join(__dirname, pathGambar) },
       caption: `Lanjutan Al-Kahfi untukmu (${bacaan.surat_ayat}) 🤍`,
     });
   } catch (err) {
     console.error('❌ Gagal kirim card Al-Kahfi:', err.message);
+    catatEvent(jid, 'KARTU_GAGAL', `${pathGambar}: ${err.message}`.slice(0, 200));
+    peringatkanOperator('kartu', `Kartu Al-Kahfi ${pathGambar} gagal terkirim. ${err.message}`);
     return { sukses: false, pesan: 'Gagal mengirim gambar.' };
   }
 
@@ -1611,27 +1554,37 @@ async function kirimCardAlkahfiLanjutan(jid) {
   return { sukses: true, surat_ayat: bacaan.surat_ayat };
 }
 
-let alkahfiJumatSchedulerSudahDiset = false;
+// ========== BACKUP DATABASE HARIAN ==========
 
-function setupAlkahfiJumatScheduler() {
-  if (alkahfiJumatSchedulerSudahDiset) return;
-  alkahfiJumatSchedulerSudahDiset = true;
+// Salinan konsisten selagi bot jalan. Folder backups/ masih di server yang sama: salin juga ke luar VPS.
+async function backupDatabase() {
+  if (process.env.DAWAM_DB_PATH === ':memory:') return null;
+  const folder = process.env.DAWAM_BACKUP_DIR || path.join(__dirname, 'backups');
+  fs.mkdirSync(folder, { recursive: true });
+  const tujuan = path.join(folder, `dawam-${tanggalHariIniISO()}.db`);
+  await db.backup(tujuan);
+  const semua = fs.readdirSync(folder).filter((f) => /^dawam-\d{4}-\d{2}-\d{2}\.db$/.test(f)).sort();
+  for (const f of semua.slice(0, -BACKUP_DISIMPAN)) fs.unlinkSync(path.join(folder, f));
+  console.log(`💾 Backup database: ${tujuan}`);
+  return tujuan;
+}
 
-  jadwalkan(INTERVAL_CRON_ALKAHFI_JUMAT, async () => {
-    console.log('\n📖 Mengirim tawaran Al-Kahfi Jumat...');
-    const targets = getRegisteredTargets();
-    if (targets.length === 0) {
-      console.log('⚠️  Belum ada user teraktivasi, tawaran Al-Kahfi dilewati.');
-      return;
+let backupSchedulerSudahDiset = false;
+
+function setupBackupScheduler() {
+  if (backupSchedulerSudahDiset) return;
+  backupSchedulerSudahDiset = true;
+
+  jadwalkan(INTERVAL_CRON_BACKUP, async () => {
+    try {
+      await backupDatabase();
+    } catch (err) {
+      console.error('❌ Backup database gagal:', err.message);
+      peringatkanOperator('backup', `Backup database gagal. ${err.message}`);
     }
-    await untukSetiapJid('Tawaran Al-Kahfi', targets, async (jid) => {
-      const user = getUser(jid);
-      if (user.tawaran_alkahfi_aktif === 0 || sedangJeda(user)) return;
-      await kirimTawaranAlkahfi(jid);
-    });
   });
 
-  console.log(`🕒 Scheduler Al-Kahfi Jumat diset (${INTERVAL_CRON_ALKAHFI_JUMAT}).`);
+  console.log(`🕒 Backup database diset (${INTERVAL_CRON_BACKUP}).`);
 }
 
 // ========== DIGEST FEEDBACK POWER USER KE OPERATOR ==========
@@ -1702,7 +1655,7 @@ function setupScheduler() {
         console.log('⚠️  Belum ada user yang teraktivasi, reminder dilewati.');
         return;
       }
-      await untukSetiapJid(`Reminder ${namaWaktu}`, targets, (jid) => kirimReminderSholat(namaWaktu, jid));
+      await untukSetiapJid(`Reminder ${namaWaktu}`, targets, (jid) => kirimPengingat(namaWaktu, jid));
     });
 
     console.log(`🕒 Scheduler ${namaWaktu} diset jam ${jadwal.jam}:${String(jadwal.menit).padStart(2, '0')}`);
@@ -1715,6 +1668,7 @@ function printHelp() {
   console.log('Bot siap.');
   console.log(`Catatan: user harus chat "${KEYWORD_AKTIVASI}" dulu dari WhatsApp-nya supaya teraktivasi.\n`);
   console.log('Command yang bisa dipakai di terminal ini:');
+  console.log('  (mengikuti aturan notifikasi: tidak semua user dikirimi di tiap waktu)');
   console.log('  subuh   -> trigger reminder Subuh ke semua user yang sudah aktivasi');
   console.log('  dzuhur  -> trigger reminder Dzuhur ke semua user yang sudah aktivasi');
   console.log('  ashar   -> trigger reminder Ashar ke semua user yang sudah aktivasi');
@@ -1737,7 +1691,7 @@ process.stdin.on('data', async (data) => {
       console.log('⚠️  Belum ada user yang teraktivasi (chat "dawam" dulu dari WhatsApp).');
       return;
     }
-    await untukSetiapJid(`Reminder ${input}`, targets, (jid) => kirimReminderSholat(input, jid));
+    await untukSetiapJid(`Reminder ${input}`, targets, (jid) => kirimPengingat(input, jid));
   } else if (input === 'help') {
     printHelp();
   } else if (input) {

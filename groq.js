@@ -12,11 +12,12 @@ const MODEL = process.env.AI_MODEL;
 // ========== SYSTEM PROMPT DASAR (karakter Dawam) ==========
 
 const SYSTEM_PROMPT = `Kamu adalah "Dawam", asisten WhatsApp islami yang ramah dan hangat.
-Tugasmu mengingatkan pengguna shalat 5 waktu dan menemani mereka tilawah Al-Qur'an harian.
+Tugasmu mengingatkan pengguna shalat dan menemani mereka tilawah Al-Qur'an harian.
 
 Gaya bicaramu:
 - Hangat, lembut, tidak menggurui, tidak kaku seperti robot
-- Islami tapi natural, sesekali sisipkan ayat/hadits pendek yang relevan (opsional, jangan dipaksakan tiap pesan)
+- Islami tapi natural
+- DILARANG mengutip, menerjemahkan, atau memparafrase ayat Al-Qur'an maupun hadits (termasuk "Allah berfirman", "Rasulullah bersabda", "QS.", "HR.")
 - Selalu panggil nama pengguna kalau nama diberikan
 - Singkat, padat, tidak bertele-tele (ini WhatsApp, bukan artikel)
 - Tidak menghakimi kalau pengguna menolak/menunda
@@ -32,123 +33,6 @@ ATURAN PENULISAN WAJIB (PELANGGARAN = FATAL):
 - Kalau pesan lebih dari 2 kalimat atau memuat beberapa gagasan (sapaan, isi, penutup/ayat), PECAH jadi beberapa paragraf pendek (1-2 kalimat per paragraf) dipisah SATU baris kosong, jangan ditumpuk jadi satu blok teks panjang.`;
 
 
-
-// ========== GENERATE PESAN DINAMIS (existing, tidak berubah) ==========
-
-async function generateReminderSholat(namaWaktu, namaUser) {
-  const prompt = `Ini adalah pesan BARU yang kamu mulai sendiri (bukan balasan ke pesan user manapun). Buatkan SATU pesan singkat (maksimal 3-4 kalimat) untuk mengingatkan ${namaUser} bahwa waktu sholat ${namaWaktu} telah tiba.
-Pesan ini BOLEH diawali salam "Assalamu'alaikum" karena ini pesan pembuka dari kamu, TAPI jangan membalas seolah merespons salam dari user (user tidak mengirim salam apapun).
-Variasikan gaya bahasanya, jangan selalu sama persis tiap kali diminta.
-Boleh sesekali selipkan potongan ayat Qur'an atau hadits pendek yang relevan dengan shalat, tapi tidak wajib di setiap pesan.
-Balas HANYA dengan isi pesannya saja, tanpa tanda kutip, tanpa penjelasan tambahan.`;
-
-  return await callGroqText(prompt, 300);
-}
-
-async function generateTawaranNgaji(namaUser) {
-  const prompt = `Buatkan SATU pesan singkat (maksimal 3-4 kalimat) untuk menanyakan kepada ${namaUser} apakah dia siap melanjutkan tilawah Al-Qur'an hari ini, setelah sebelumnya diingatkan shalat.
-Di akhir pesan, minta dia membalas dengan kata-kata sederhana seperti "ya" atau "nanti".
-Variasikan gaya bahasanya tiap kali diminta, jangan selalu template yang sama.
-Balas HANYA dengan isi pesannya saja, tanpa tanda kutip, tanpa penjelasan tambahan.`;
-
-  return await callGroqText(prompt, 400);
-}
-
-/**
- * Versi khusus gender P: sisipkan info soal mode terjemah-saja untuk halangan (§6.2a).
- * Dipakai HANYA sekali, saat tawaran baca pertama kali dikirim ke user gender P.
- */
-async function generateTawaranNgajiUntukP(namaUser) {
-  const prompt = `Buatkan SATU pesan singkat (maksimal 4-5 kalimat) untuk menanyakan kepada ${namaUser} apakah dia siap melanjutkan tilawah Al-Qur'an hari ini, setelah sebelumnya diingatkan shalat.
-Di akhir pesan, minta dia membalas dengan kata-kata sederhana seperti "ya" atau "nanti".
-Sisipkan juga satu kalimat santai yang menjelaskan bahwa kalau suatu saat dia lagi halangan (haid) dan tidak sedang memegang mushaf, dia bisa bilang ke bot kapan saja dan bot akan kirimkan artinya saja.
-Variasikan gaya bahasanya tiap kali diminta, jangan selalu template yang sama.
-Balas HANYA dengan isi pesannya saja, tanpa tanda kutip, tanpa penjelasan tambahan.`;
-
-  return await callGroqText(prompt);
-}
-
-
-
-
-// ========== FUNGSI BARU PHASE 2: GENERATE PESAN ==========
-
-
-
-
-
-
-/**
- * Tawaran mode terjemah-saja untuk halangan, dikirim saat mencapai 3x tidak baca
- * dan user gender P sedang dalam mode normal (§7.2).
- */
-async function generateTawaranModeHalangan(namaUser) {
-  const prompt = `Buatkan SATU pesan singkat (2-3 kalimat) yang lembut untuk ${namaUser}, menanyakan dengan halus apakah mungkin dia sedang berhalangan (haid) sehingga belum sempat tilawah beberapa kali terakhir.
-Jelaskan kalau iya, dia bisa bilang saja ke bot dan nanti dikirimkan bacaan terjemahnya saja (tanpa perlu pegang mushaf Arab).
-Nada harus sangat sopan dan tidak asumtif/memaksa, ini hanya tawaran.
-Balas HANYA dengan isi pesannya saja, tanpa tanda kutip.`;
-
-  return await callGroqText(prompt);
-}
-
-/**
- * Pesan setelah 3x berturut-turut tidak membaca, menyisipkan motivasi personal user (§7.2).
- */
-async function generatePesanSetelah3xTidakBaca(namaUser, motivasiPersonal) {
-  const motivasiText = motivasiPersonal
-    ? `'${motivasiPersonal}'`
-    : `tidak ada catatan motivasi spesifik, jadi gunakan motivasi umum yang hangat`;
-
-  const prompt = `${namaUser} sudah 3 kali berturut-turut belum sempat tilawah. Buatkan SATU pesan (3-4 kalimat) yang:
-1. Menanyakan dengan lembut apa yang membuatnya belum sempat, TANPA menghakimi sama sekali.
-2. Mengingatkan dia dengan motivasi personalnya sendiri, yaitu: ${motivasiText} -- gunakan ini sebagai pengingat hangat, BUKAN tekanan atau kalimat menyalahkan.
-Balas HANYA dengan isi pesannya saja, tanpa tanda kutip.`;
-
-  return await callGroqText(prompt);
-}
-
-
-// ========== PARSING INTENT JAWABAN (existing, tidak berubah) ==========
-
-async function parseIntentJawaban(pesanUser) {
-  const prompt = `Seorang pengguna ditanya apakah dia siap melanjutkan tilawah Al-Qur'an. Dia menjawab:
-
-"${pesanUser}"
-
-Klasifikasikan jawaban ini ke SALAH SATU dari tiga kategori berikut:
-- YA (kalau dia setuju/mau/siap, dalam bentuk apapun termasuk informal seperti "boleh", "gas", "siap", emoji positif, dll)
-- TIDAK (kalau dia menolak/menunda, seperti "nanti", "belum", "sibuk", "engga dulu", dll)
-- TIDAK_JELAS (kalau jawabannya tidak bisa ditentukan, pertanyaan lain, atau sama sekali tidak relevan)
-
-Balas HANYA dengan satu kata: YA, TIDAK, atau TIDAK_JELAS. Tanpa penjelasan tambahan.`;
-
-  const hasil = await callGroqText(prompt, 100);
-
-  if (!hasil) {
-    console.log('⚠️  Groq gagal/kosong saat parsing intent, fallback ke keyword matching manual.');
-    return fallbackKeywordIntent(pesanUser);
-  }
-
-  const cleaned = hasil.trim().toUpperCase();
-
-  if (cleaned.includes('TIDAK_JELAS')) return 'TIDAK_JELAS';
-  if (cleaned.includes('TIDAK')) return 'TIDAK';
-  if (cleaned.includes('YA')) return 'YA';
-
-  console.log(`⚠️  Groq balas di luar format yang diharapkan: "${hasil}", pakai fallback keyword.`);
-  return fallbackKeywordIntent(pesanUser);
-}
-
-
-function fallbackKeywordIntent(pesanUser) {
-  const text = pesanUser.trim().toLowerCase();
-  const jawabanYa = ['ya', 'iya', 'mau', 'yes', 'y', 'boleh', 'siap', 'gas', 'oke', 'ok'];
-  const jawabanTidak = ['nanti', 'tidak', 'ga', 'gak', 'engga', 'enggak', 'no', 'belum'];
-
-  if (jawabanYa.includes(text)) return 'YA';
-  if (jawabanTidak.includes(text)) return 'TIDAK';
-  return 'TIDAK_JELAS';
-}
 
 // ========== FUNGSI BARU PHASE 2: PARSING ==========
 
@@ -476,14 +360,6 @@ module.exports = {
   hapusDashTerlarang,
   pecahParagraf,
   rapikanJawabanAi,
-  generateReminderSholat,
-  generateTawaranNgaji,
-  parseIntentJawaban,
-
-  // phase 2 - generate
-  generateTawaranNgajiUntukP,
-  generateTawaranModeHalangan,
-  generatePesanSetelah3xTidakBaca,
 
   // phase 2 - parsing
   parseSuratAyatDariJawaban,

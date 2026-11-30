@@ -1,5 +1,6 @@
 const db = require('./db');
 const power = require('./power');
+const notifikasi = require('./notifikasi');
 
 // Cooldown in-memory untuk tool yang menulis ke grup, supaya satu orang tidak bisa membuat bot
 // spam grup. cekCooldown = sisa ms (0 kalau boleh); tandaiCooldown dipanggil SETELAH berhasil kirim.
@@ -180,6 +181,14 @@ const TOOLS_PERSONAL = [
   {
     type: 'function',
     function: {
+      name: 'kirim_alkahfi_lanjutan',
+      description: 'Kirim satu kartu lanjutan Surat Al-Kahfi (posisinya terpisah dari khataman utama, tidak mengubahnya). Panggil kalau user membalas "kahfi" atau minta baca/lanjut Al-Kahfi, hari apa pun.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'aktifkan_mode_terjemah_halangan',
       description: 'Aktifkan mode terjemah-saja (untuk user yang sedang halangan/haid, tidak ingin pegang mushaf Arab). Setelah ini, bacaan yang dikirim hanya terjemahnya.',
       parameters: { type: 'object', properties: {}, required: [] },
@@ -235,7 +244,13 @@ const TOOLS_PERSONAL = [
       parameters: {
         type: 'object',
         properties: {
-          reminder_sholat_aktif: { type: 'boolean', description: 'Reminder sholat 5 waktu. false = dimatikan total.' },
+          reminder_sholat_aktif: { type: 'boolean', description: 'Apakah pesan Dawam mengingatkan shalat. false = tidak mengingatkan shalat sama sekali (termasuk yang 5 waktu). true = ingatkan shalat di pesan harian saja.' },
+          sholat_lima_waktu: { type: 'boolean', description: 'true = user minta diingatkan shalat 5 waktu (pilih ini kalau user bilang "nyalakan reminder sholat" / "ingatkan tiap waktu shalat"). false = kembali ke pesan harian biasa (maksimal dua kali sehari).' },
+          waktu_pengingat: {
+            type: 'array',
+            items: { type: 'string', enum: ['subuh', 'dzuhur', 'ashar', 'maghrib', 'isya'] },
+            description: 'Waktu Dawam menyapa untuk pesan harian (maksimal 2, default subuh dan maghrib). Isi daftar LENGKAP yang diinginkan, misal ["maghrib"] kalau user cuma mau habis maghrib.',
+          },
           tawaran_tilawah_aktif: { type: 'boolean', description: 'Tawaran tilawah 10 menit setelah reminder sholat. false = tidak ditawarin tilawah sama sekali (reminder sholat tetap jalan kalau itu juga aktif).' },
           tawaran_alkahfi_aktif: { type: 'boolean', description: 'Tawaran baca Al-Kahfi tiap Jumat pagi.' },
           reminder_jumat_laki_aktif: { type: 'boolean', description: 'Reminder sholat Jumat khusus laki-laki (15 menit sebelum Dzuhur). Hanya relevan untuk user gender L.' },
@@ -261,7 +276,7 @@ const TOOLS_PERSONAL = [
     type: 'function',
     function: {
       name: 'set_posisi_bacaan',
-      description: 'HANYA untuk user yang MULAI PERTAMA KALI minta pindah ke surat yang BELUM pernah dia baca sebelumnya di progress khataman utamanya (misal "mulai dari Ar-Rahman aja"). JANGAN PERNAH panggil ini kalau: (1) user minta "lanjut"/"balik lagi" ke surat yang sebelumnya SUDAH dia baca (termasuk balik ke Al-Baqarah setelah mampir ke surat lain) -- itu artinya last_sent_bacaan_id SUDAH berubah karena hal lain dan harus dibenerin manual, BUKAN di-reset lagi; (2) untuk Al-Kahfi dalam bentuk apapun -- Al-Kahfi PUNYA TRACKING SENDIRI (last_sent_alkahfi_id) lewat tool kirim_card_alkahfi_lanjutan, TIDAK ADA tool ini yang boleh dipanggil untuknya. Tool ini mereset start_bacaan_id, jadi salah pakai = progress user hilang.',
+      description: 'HANYA untuk user yang MULAI PERTAMA KALI minta pindah ke surat yang BELUM pernah dia baca sebelumnya di progress khataman utamanya (misal "mulai dari Ar-Rahman aja"). JANGAN PERNAH panggil ini kalau: (1) user minta "lanjut"/"balik lagi" ke surat yang sebelumnya SUDAH dia baca (termasuk balik ke Al-Baqarah setelah mampir ke surat lain) -- itu artinya last_sent_bacaan_id SUDAH berubah karena hal lain dan harus dibenerin manual, BUKAN di-reset lagi; (2) untuk Al-Kahfi dalam bentuk apapun -- Al-Kahfi PUNYA TRACKING SENDIRI (last_sent_alkahfi_id) lewat tool kirim_alkahfi_lanjutan, TIDAK ADA tool ini yang boleh dipanggil untuknya. Tool ini mereset start_bacaan_id, jadi salah pakai = progress user hilang.',
       parameters: {
         type: 'object',
         properties: {
@@ -313,7 +328,7 @@ const TOOLS_PERSONAL = [
     type: 'function',
     function: {
       name: 'minta_berhenti_dawam',
-      description: 'Hentikan sementara layanan Dawam untuk user ini (berhenti dapat reminder sholat & tilawah). WAJIB panggil tool ini HANYA SETELAH user mengkonfirmasi mau berhenti DAN sudah diberi kesempatan kasih feedback/alasan. JANGAN panggil di awal begitu user baru bilang "mau berhenti" -- tanya dulu alasannya secara natural, baru panggil tool ini setelah dia jawab.',
+      description: 'Hentikan layanan Dawam untuk user ini (tidak dikirimi pesan apa pun lagi). Panggil LANGSUNG begitu user tegas bilang berhenti/stop/off, TANPA menanyakan alasan dulu. Kalau sesudahnya user menyebut alasan, boleh panggil lagi dengan field feedback.',
       parameters: {
         type: 'object',
         properties: {
@@ -909,6 +924,15 @@ async function eksekusiKirimTerjemahBacaan(_, konteks) {
   return await konteks.kirimTerjemahBacaan();
 }
 
+async function eksekusiKirimAlkahfi(_, konteks) {
+  const hasil = await konteks.kirimAlkahfi();
+  if (!hasil.sukses) return hasil;
+  return {
+    ...hasil,
+    catatan_untuk_ai: `Kartu Al-Kahfi (${hasil.surat_ayat}) sudah terkirim. Sebutkan singkat, bilang kalau mau lanjut tinggal balas "kahfi" lagi.`,
+  };
+}
+
 async function eksekusiAktifkanModeHalangan(_, konteks) {
   const user = db.getUser(konteks.jid);
   if (user.mode_baca_arab_saja === 0) {
@@ -957,7 +981,22 @@ async function eksekusiAturFiturDawam(args, konteks) {
     return { sukses: false, pesan: 'Tidak ada pengaturan yang diubah.' };
   }
   const dataUntukDb = { ...args };
-  for (const k of ['reminder_sholat_aktif', 'tawaran_tilawah_aktif', 'tawaran_alkahfi_aktif', 'reminder_jumat_laki_aktif']) {
+  delete dataUntukDb.waktu_pengingat;
+  if (args.waktu_pengingat !== undefined && args.waktu_pengingat !== null) {
+    const diminta = [].concat(args.waktu_pengingat).map((w) => String(w).trim().toLowerCase());
+    const sah = [...new Set(diminta.filter((w) => notifikasi.NAMA_SLOT.includes(w)))];
+    if (sah.length === 0 || sah.length > notifikasi.MAKS_SLOT) {
+      return {
+        sukses: false,
+        pesan: `Pilih 1 sampai ${notifikasi.MAKS_SLOT} waktu: ${notifikasi.NAMA_SLOT.join(', ')}.`,
+        catatan_untuk_ai: `Pesan harian maksimal ${notifikasi.MAKS_SLOT} kali sehari. Tanyakan waktu mana yang paling pas. Kalau maksudnya diingatkan shalat di semua waktu, pakai sholat_lima_waktu=true.`,
+      };
+    }
+    dataUntukDb.slot_pengingat = notifikasi.bacaSlot(sah.join(',')).join(',');
+  }
+  if (dataUntukDb.sholat_lima_waktu === true) dataUntukDb.reminder_sholat_aktif = true;
+  if (dataUntukDb.reminder_sholat_aktif === false) dataUntukDb.sholat_lima_waktu = false;
+  for (const k of ['sholat_lima_waktu', 'reminder_sholat_aktif', 'tawaran_tilawah_aktif', 'tawaran_alkahfi_aktif', 'reminder_jumat_laki_aktif']) {
     if (typeof dataUntukDb[k] === 'boolean') dataUntukDb[k] = dataUntukDb[k] ? 1 : 0;
   }
   db.updateUserFields(konteks.jid, dataUntukDb);
@@ -972,8 +1011,15 @@ async function eksekusiGetPengaturanUser(_, konteks) {
   const user = db.getUser(konteks.jid);
   const emoji = (aktif) => (aktif ? '✅' : '❌');
 
+  const slot = notifikasi.bacaSlot(user.slot_pengingat);
+  const jadwal = (slot.length ? slot : notifikasi.SLOT_DEFAULT).map((s) => notifikasi.LABEL_SLOT[s]).join(' dan ');
+  const ingatShalat = user.reminder_sholat_aktif !== 0;
+  const limaWaktu = ingatShalat && user.sholat_lima_waktu === 1;
+
   const baris = [
-    `${emoji(user.reminder_sholat_aktif !== 0)} Reminder sholat 5 waktu: ${user.reminder_sholat_aktif !== 0 ? 'aktif' : 'nonaktif'}`,
+    `🕒 Dawam menyapa di waktu: ${jadwal}`,
+    `${emoji(ingatShalat)} Ingatkan shalat di pesan harian: ${ingatShalat ? 'aktif' : 'nonaktif'}`,
+    `${emoji(limaWaktu)} Pengingat shalat 5 waktu: ${limaWaktu ? 'aktif' : 'nonaktif'}`,
     `${emoji(user.tawaran_tilawah_aktif !== 0)} Tawaran tilawah: ${user.tawaran_tilawah_aktif !== 0 ? `aktif${user.bentuk_bacaan === 'reminder' ? ' (versi teks, tanpa kartu gambar)' : ' (kirim kartu gambar)'}` : 'nonaktif'}`,
     `${emoji(user.tawaran_alkahfi_aktif !== 0)} Tawaran Al-Kahfi (Jumat): ${user.tawaran_alkahfi_aktif !== 0 ? 'aktif' : 'nonaktif'}`,
   ];
@@ -1059,10 +1105,11 @@ async function eksekusiMintaBerhentiDawam({ feedback }, konteks) {
     db.simpanFeedbackBerhenti(konteks.jid, feedback);
   }
   db.nonaktifkanUser(konteks.jid);
+  db.catatEvent(konteks.jid, 'BERHENTI', feedback || null);
   return {
     sukses: true,
     feedback_tersimpan: !!feedback,
-    catatan_untuk_ai: 'Dawam berhasil dinonaktifkan untuk user ini. Beri tahu dengan hangat bahwa reminder sholat & tilawah akan berhenti, TANPA menghakimi keputusannya, dan beri tahu dia bisa aktif lagi kapan saja cukup dengan bilang ke Dawam (misal "aktifin lagi" / "lanjut lagi") kapanpun dia mau.',
+    catatan_untuk_ai: 'Dawam berhasil dinonaktifkan untuk user ini. Beri tahu dengan hangat bahwa semua pesan otomatis berhenti, TANPA menghakimi keputusannya, dan beri tahu dia bisa aktif lagi kapan saja cukup dengan bilang ke Dawam (misal "aktifin lagi" / "lanjut lagi") kapanpun dia mau.',
   };
 }
 
@@ -1205,6 +1252,7 @@ const EKSEKUTOR_PERSONAL = {
   get_info_mushaf: eksekusiGetInfoMushaf,
   kirim_bacaan_lanjutan: eksekusiKirimBacaanLanjutan,
   kirim_terjemah_bacaan: eksekusiKirimTerjemahBacaan,
+  kirim_alkahfi_lanjutan: eksekusiKirimAlkahfi,
   aktifkan_mode_terjemah_halangan: eksekusiAktifkanModeHalangan,
   nonaktifkan_mode_terjemah_halangan: eksekusiNonaktifkanModeHalangan,
   catat_user_belum_baca: eksekusiCatatUserBelumBaca,

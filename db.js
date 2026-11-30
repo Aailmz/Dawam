@@ -1,5 +1,6 @@
 const Database = require('better-sqlite3');
 const path = require('path');
+const { JUMLAH_AYAT } = require('./surat');
 
 // DAWAM_DB_PATH hanya untuk test/dev (mis. ':memory:'); default tetap dawam.db di folder project.
 const db = new Database(process.env.DAWAM_DB_PATH || path.join(__dirname, 'dawam.db'));
@@ -274,6 +275,24 @@ tambahKolomJikaBelumAda('users', 'kartu_belum_tuntas', 'INTEGER');
 // "berhenti" (is_active): saat jeda user tidak ditawari/diingatkan tilawah dan tidak ditag/dihitung di rekap,
 // lalu OTOMATIS kembali begitu tanggalnya lewat (tanpa job apa pun, cukup dibandingkan dengan hari ini).
 tambahKolomJikaBelumAda('users', 'jeda_sampai', 'TEXT');
+// Jadwal pesan proaktif (lihat notifikasi.js). Semua kolom baru & boleh kosong, data lama tidak diubah.
+tambahKolomJikaBelumAda('users', 'slot_pengingat', 'TEXT'); // mis. 'subuh,maghrib'; kosong = default
+tambahKolomJikaBelumAda('users', 'sholat_lima_waktu', 'INTEGER DEFAULT 0'); // 1 = minta diingatkan 5 waktu
+tambahKolomJikaBelumAda('users', 'terakhir_interaksi', 'TEXT'); // 'YYYY-MM-DD' WIB, terakhir user chat
+tambahKolomJikaBelumAda('users', 'pamit_pada', 'TEXT'); // sudah dikirimi pesan pamit (kosong lagi begitu chat)
+tambahKolomJikaBelumAda('users', 'info_jadwal_pada', 'TEXT'); // sudah diberi tahu soal jadwal baru
+
+// Catatan kejadian untuk mengukur dampak perubahan (kirim, balasan, kegagalan, berhenti).
+db.exec(`
+  CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_jid TEXT,
+    jenis TEXT NOT NULL,
+    detail TEXT,
+    waktu TEXT DEFAULT CURRENT_TIMESTAMP
+  )
+`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_events_jenis_waktu ON events (jenis, waktu)`);
 
 // Migrasi (idempotent): user yang cuma lapor manual tidak pernah dapat tanggal_mulai_baca
 // (dulu cuma diisi saat kirim kartu), sehingga hitungSisaProgressUser menganggap mereka
@@ -420,6 +439,10 @@ function cariBacaanBySuratLike(suratKeyword) {
 //    yang terdata), fallback ke card dengan surat cocok yang ayat_mulai-nya PALING DEKAT
 //    (<=) ke ayat yang disebut -- supaya tetap dapat posisi yang masuk akal.
 function cariBacaanBySuratDanAyat(namaSurat, nomorAyat) {
+  const ayat = Number(nomorAyat);
+  if (!Number.isInteger(ayat) || ayat < 1) return null;
+  const jumlahAyat = JUMLAH_AYAT.get(resolveNamaSurat(namaSurat));
+  if (jumlahAyat && ayat > jumlahAyat) return null; // dulu diterima sebagai kartu terakhir surat itu
   const pola = polaNamaSurat(namaSurat);
   const kandidatTepat = db
     .prepare(`
@@ -648,7 +671,7 @@ function updateUserFields(jid, data) {
   const kolomValid = [
     'name', 'location', 'gender', 'target_juz_per_hari', 'motivasi_personal', 'mulai_surat',
     'reminder_sholat_aktif', 'tawaran_tilawah_aktif', 'tawaran_alkahfi_aktif',
-    'reminder_jumat_laki_aktif', 'bentuk_bacaan',
+    'reminder_jumat_laki_aktif', 'bentuk_bacaan', 'sholat_lima_waktu', 'slot_pengingat',
   ];
   // Rapikan input teks dari AI sebelum divalidasi: nama/lokasi satu baris & dibatasi panjangnya
   // (nilai ini dimasukkan ke prompt), gender dinormalkan ke huruf besar.
@@ -1149,7 +1172,11 @@ function catatAktivitasGroup(groupJid, userJid, jenis, catatan = null) {
 // belum mulai baca" -- dua kondisi ini beda dan jangan ketukar, supaya AI tidak salah
 // bilang "belum mulai" untuk orang yang sebenarnya belum pernah kirim "dawam".
 function getRekapProgressGroup(groupJid) {
-  const anggotaJids = getAnggotaGroup(groupJid);
+  // User terdaftar yang sudah berhenti tidak ditampilkan / ditag di rekap.
+  const anggotaJids = getAnggotaGroup(groupJid).filter((jid) => {
+    const u = getUser(jid);
+    return !(u.is_registered === 1 && u.is_active === 0);
+  });
   return anggotaJids.map((jid) => {
     const user = getUser(jid);
 
@@ -1185,7 +1212,7 @@ function getRekapProgressGroup(groupJid) {
 
 // ========== CHAT HISTORY (untuk agent) ==========
 
-const BATAS_SIMPAN_HISTORI_PER_CHAT = 200; // pruning, biar tabel tidak membengkak
+const BATAS_SIMPAN_HISTORI_PER_CHAT = 5000; // pruning longgar: histori juga bahan analisa perilaku
 
 function simpanChatHistory(chatJid, role, content, senderJid = null) {
   if (!content || !content.trim()) return;
@@ -1208,6 +1235,56 @@ function getChatHistory(chatJid, limit = 12) {
     .prepare('SELECT role, content FROM chat_history WHERE chat_jid = ? ORDER BY id DESC LIMIT ?')
     .all(chatJid, limit);
   return rows.reverse();
+}
+
+// ========== AKTIVITAS USER & EVENTS ==========
+
+// Dipanggil tiap user chat. Sengaja tidak membuat baris user baru.
+function catatInteraksi(jid) {
+  db.prepare('UPDATE users SET terakhir_interaksi = ?, pamit_pada = NULL WHERE jid = ?').run(tanggalHariIniISO(), jid);
+}
+
+// Berapa hari sejak user terakhir chat atau tercatat tilawah. User lama yang belum punya
+// terakhir_interaksi dihitung dari histori; yang tidak punya jejak apa pun dianggap baru (0).
+function hitungHariDiam(user) {
+  const chatUser = db
+    .prepare("SELECT date(MAX(waktu), '+7 hours') AS t FROM chat_history WHERE chat_jid = ? AND role = 'user'")
+    .get(user.jid)?.t;
+  let terakhir = [user.terakhir_interaksi, user.tanggal_terakhir_baca, chatUser].filter(Boolean).sort().pop();
+  if (!terakhir) {
+    terakhir = db
+      .prepare("SELECT date(MIN(waktu), '+7 hours') AS t FROM chat_history WHERE chat_jid = ?")
+      .get(user.jid)?.t || user.tanggal_mulai_baca;
+  }
+  return terakhir ? Math.max(0, selisihHariISO(terakhir, tanggalHariIniISO())) : 0;
+}
+
+// Jam (WIB) pesan-pesan terakhir user, untuk tahu kapan dia biasanya aktif.
+function getJamAktifUser(jid, limit = 50) {
+  return db
+    .prepare(
+      `SELECT CAST(strftime('%H', waktu, '+7 hours') AS INTEGER) AS jam FROM chat_history
+       WHERE chat_jid = ? AND role = 'user' ORDER BY id DESC LIMIT ?`
+    )
+    .all(jid, limit)
+    .map((r) => r.jam);
+}
+
+function tandaiPamit(jid) {
+  db.prepare('UPDATE users SET pamit_pada = ? WHERE jid = ?').run(new Date().toISOString(), jid);
+}
+
+function tandaiInfoJadwal(jid) {
+  db.prepare('UPDATE users SET info_jadwal_pada = ? WHERE jid = ?').run(new Date().toISOString(), jid);
+}
+
+// Pencatatan kejadian tidak boleh pernah menggagalkan alur utama.
+function catatEvent(userJid, jenis, detail = null) {
+  try {
+    db.prepare('INSERT INTO events (user_jid, jenis, detail) VALUES (?, ?, ?)').run(userJid, jenis, detail);
+  } catch (err) {
+    console.error('❌ Gagal mencatat event:', err.message);
+  }
 }
 
 // ========== POWER USER & FEEDBACK ==========
@@ -1356,6 +1433,14 @@ function catatDigestTerkirim(jumlah) {
 }
 
 module.exports = {
+  // aktivitas & events
+  catatInteraksi,
+  hitungHariDiam,
+  getJamAktifUser,
+  tandaiPamit,
+  tandaiInfoJadwal,
+  catatEvent,
+
   // power user & feedback
   KATEGORI_FEEDBACK,
   tambahPowerUser,
