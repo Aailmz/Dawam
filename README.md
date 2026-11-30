@@ -16,6 +16,22 @@ Aturannya ada di `notifikasi.js`. Pengingat shalat dan ajakan tilawah digabung j
 Pengingat shalat 5 waktu hanya untuk yang memintanya. Target hari ini tercapai atau sedang jeda: tidak ada
 ajakan tilawah. Pengingat Jumat laki-laki tetap pesan tersendiri.
 
+## Jalur cepat tanpa AI
+
+Balasan yang maksudnya jelas dijawab `router.js`, sisanya diteruskan ke AI.
+
+| User mengetik | Hasil |
+| --- | --- |
+| `lanjut`, atau `ya` setelah pengingat / kartu | kirim bacaan berikutnya |
+| `1` / `2` / `3` setelah kartu | lanjut / terjemah / cukup |
+| `lanjut 5`, `sisa` | kirim 5 kartu / sampai target hari ini (maks. 20 sekali kirim) |
+| `al mulk 1-30`, `juz 27 selesai`, `6 halaman` | langsung tercatat (`parser.js`) |
+| `batal` | batalkan pencatatan terakhir hari ini |
+| `kahfi`, `menu` | cicilan Al-Kahfi / daftar perintah |
+
+Laporan yang melompat jauh ditanya sekali: dibaca semua, pindah posisi, atau salah ketik. Riwayat untuk
+`batal` ada di tabel `bacaan_event`.
+
 ## Operasional
 
 - Backup otomatis tiap 02:30 ke `backups/` (14 file terakhir, bisa diganti lewat `DAWAM_BACKUP_DIR`).

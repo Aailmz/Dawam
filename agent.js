@@ -13,7 +13,7 @@ const MAX_TOOL_ITERATIONS = 6; // +1 cadangan untuk satu kali teguran klaim-terc
 
 // Tool yang benar-benar menulis catatan bacaan ke log harian.
 // Termasuk pencatat feedback power user, supaya "feedback sudah tercatat" setelah tool sukses tidak ditegur.
-const NAMA_TOOL_PENCATAT = ['lapor_bacaan_manual', 'lapor_bacaan_by_ayat', 'koreksi_catatan_bacaan', 'kirim_bacaan_lanjutan', 'kirim_feedback_dawam', 'ubah_feedback_dawam'];
+const NAMA_TOOL_PENCATAT = ['lapor_bacaan_manual', 'lapor_bacaan_by_ayat', 'koreksi_catatan_bacaan', 'kirim_bacaan_lanjutan', 'kirim_feedback_dawam', 'ubah_feedback_dawam', 'batalkan_laporan_terakhir'];
 // Tool baca: kalau dipanggil, kata "tercatat" di jawaban kemungkinan cuma menyebut data lama.
 const NAMA_TOOL_BACA = ['get_progress_user', 'tanya_bacaan_hari_lain', 'get_rekap_progress_grup', 'get_pengaturan_user', 'get_feedback_saya'];
 // Klaim bentuk lampau "sudah dicatat" -- sengaja tidak menangkap "nanti aku catat" (rencana).

@@ -282,6 +282,24 @@ tambahKolomJikaBelumAda('users', 'terakhir_interaksi', 'TEXT'); // 'YYYY-MM-DD' 
 tambahKolomJikaBelumAda('users', 'pamit_pada', 'TEXT'); // sudah dikirimi pesan pamit (kosong lagi begitu chat)
 tambahKolomJikaBelumAda('users', 'info_jadwal_pada', 'TEXT'); // sudah diberi tahu soal jadwal baru
 
+tambahKolomJikaBelumAda('users', 'kartu_per_kirim', 'INTEGER'); // pilihan user; kosong = ikut target
+
+// Riwayat pencatatan bacaan (keadaan sebelum & sesudah), dipakai untuk "batal".
+db.exec(`
+  CREATE TABLE IF NOT EXISTS bacaan_event (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_jid TEXT NOT NULL,
+    tanggal TEXT NOT NULL,
+    jenis TEXT NOT NULL,          -- 'AYAT' | 'MANUAL' | 'PINDAH' | 'KOREKSI'
+    label TEXT,
+    sebelum TEXT NOT NULL,
+    sesudah TEXT NOT NULL,
+    dibatalkan_pada TEXT,
+    waktu TEXT DEFAULT CURRENT_TIMESTAMP
+  )
+`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_bacaan_event_user ON bacaan_event (user_jid, id)`);
+
 // Catatan kejadian untuk mengukur dampak perubahan (kirim, balasan, kegagalan, berhenti).
 db.exec(`
   CREATE TABLE IF NOT EXISTS events (
@@ -385,7 +403,28 @@ const ALIAS_SURAT = {
   nasr: 'nashr',
   kausar: 'kautsar',
   insyirah: 'syarh',
+  mujadilah: 'mujadalah',
+  qadar: 'qadr',
+  hujarat: 'hujurat',
+  mukminun: 'muminun',
+  baniisrail: 'isra',
 };
+
+// Kunci bunyi: menyamakan transliterasi yang lazim berbeda (sh/s, ts/s, q/k, o/a, huruf ganda).
+// Huruf yang hilang/tertukar tetap tidak dicocokkan.
+function kunciBunyi(teks) {
+  return teks
+    .replace(/oo/g, 'u')
+    .replace(/o/g, 'a')
+    .replace(/sy|sh|ts/g, 's')
+    .replace(/th/g, 't')
+    .replace(/dz|zh/g, 'z')
+    .replace(/dh/g, 'd')
+    .replace(/gh/g, 'g')
+    .replace(/q/g, 'k')
+    .replace(/(.)\1+/g, '$1')
+    .replace(/ah$/, 'a');
+}
 
 function bentukNamaSurat(nama) {
   const teks = String(nama || '')
@@ -410,7 +449,11 @@ function resolveNamaSurat(input) {
   const cocok =
     daftar.find((d) => d.penuh === dicari.penuh) ||
     daftar.find((d) => d.pendek === (alias || dicari.pendek));
-  return cocok ? cocok.nama : null;
+  if (cocok) return cocok.nama;
+  const bunyi = kunciBunyi(dicari.pendek);
+  if (bunyi.length < 3) return null;
+  const mirip = daftar.filter((d) => kunciBunyi(d.pendek) === bunyi);
+  return mirip.length === 1 ? mirip[0].nama : null; // dua kandidat = jangan menebak
 }
 
 // Pola untuk LIKE: nama persis kalau dikenali (An-Nas tidak lagi ikut cocok ke An-Nashr),
@@ -478,6 +521,15 @@ function cariBacaanBySuratDanAyat(namaSurat, nomorAyat) {
 function hitungJumlahKartuDalamJuz(juz) {
   return db.prepare('SELECT COUNT(*) as total FROM bacaan WHERE juz = ?').get(juz).total;
 }
+
+// Kartu pertama dan terakhir sebuah juz, atau null.
+function getBatasJuz(juz) {
+  const awal = db.prepare('SELECT * FROM bacaan WHERE juz = ? ORDER BY urutan ASC LIMIT 1').get(juz);
+  const akhir = db.prepare('SELECT * FROM bacaan WHERE juz = ? ORDER BY urutan DESC LIMIT 1').get(juz);
+  return awal && akhir ? { awal, akhir } : null;
+}
+
+const MAKS_KARTU_SEKALI_KIRIM = 20;
 
 // ========== USERS ==========
 
@@ -671,7 +723,7 @@ function updateUserFields(jid, data) {
   const kolomValid = [
     'name', 'location', 'gender', 'target_juz_per_hari', 'motivasi_personal', 'mulai_surat',
     'reminder_sholat_aktif', 'tawaran_tilawah_aktif', 'tawaran_alkahfi_aktif',
-    'reminder_jumat_laki_aktif', 'bentuk_bacaan', 'sholat_lima_waktu', 'slot_pengingat',
+    'reminder_jumat_laki_aktif', 'bentuk_bacaan', 'sholat_lima_waktu', 'slot_pengingat', 'kartu_per_kirim',
   ];
   // Rapikan input teks dari AI sebelum divalidasi: nama/lokasi satu baris & dibatasi panjangnya
   // (nilai ini dimasukkan ke prompt), gender dinormalkan ke huruf besar.
@@ -1287,6 +1339,81 @@ function catatEvent(userJid, jenis, detail = null) {
   }
 }
 
+// Histori untuk AI: deretan pesan bot beruntun (mis. pengingat yang tidak dibalas) dipangkas jadi yang
+// terbaru saja, dan pesan user dari hari lain diberi tanggal supaya tidak dikira hari ini.
+function getHistoriAgent(chatJid, limit = 20) {
+  const rows = db
+    .prepare(
+      `SELECT role, content, date(waktu, '+7 hours') AS tanggal FROM chat_history
+       WHERE chat_jid = ? ORDER BY id DESC LIMIT ?`
+    )
+    .all(chatJid, limit * 4);
+  const hasil = [];
+  let beruntun = 0;
+  for (const r of rows) { // terbaru -> terlama
+    beruntun = r.role === 'assistant' ? beruntun + 1 : 0;
+    if (beruntun > 3) continue;
+    const lama = r.role === 'user' && r.tanggal !== tanggalHariIniISO();
+    hasil.push({ role: r.role, content: lama ? `(pesan tanggal ${r.tanggal}) ${r.content}` : r.content });
+    if (hasil.length >= limit) break;
+  }
+  return hasil.reverse();
+}
+
+// ========== RIWAYAT PENCATATAN BACAAN ==========
+
+const KOLOM_POSISI = ['last_sent_bacaan_id', 'start_bacaan_id', 'kartu_belum_tuntas', 'tanggal_terakhir_baca', 'tanggal_mulai_baca'];
+const KOLOM_LOG = ['bacaan_id_awal', 'bacaan_id_akhir', 'surat_ayat_akhir', 'jumlah_kartu', 'status_pace_akhir'];
+
+function keadaanBacaan(jid, tanggal) {
+  const user = getUser(jid);
+  const log = getLogBacaanHarianByTanggal(jid, tanggal);
+  return JSON.stringify({
+    user: Object.fromEntries(KOLOM_POSISI.map((k) => [k, user[k] ?? null])),
+    log: log ? Object.fromEntries(KOLOM_LOG.map((k) => [k, log[k] ?? null])) : null,
+  });
+}
+
+// Jalankan perubahan catatan bacaan sambil menyimpan keadaan sebelum & sesudahnya.
+function catatDenganRiwayat(jid, jenis, label, tanggal, ubah) {
+  return db.transaction(() => {
+    const sebelum = keadaanBacaan(jid, tanggal);
+    ubah();
+    const sesudah = keadaanBacaan(jid, tanggal);
+    if (sebelum === sesudah) return null;
+    return Number(
+      db.prepare('INSERT INTO bacaan_event (user_jid, tanggal, jenis, label, sebelum, sesudah) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(jid, tanggal, jenis, label, sebelum, sesudah).lastInsertRowid
+    );
+  })();
+}
+
+// Batalkan pencatatan terakhir yang dibuat HARI INI. Ditolak kalau sesudahnya ada perubahan lain.
+function batalkanBacaanTerakhir(jid) {
+  return db.transaction(() => {
+    const ev = db
+      .prepare(
+        `SELECT * FROM bacaan_event WHERE user_jid = ? AND dibatalkan_pada IS NULL
+         AND date(waktu, '+7 hours') = ? ORDER BY id DESC LIMIT 1`
+      )
+      .get(jid, tanggalHariIniISO());
+    if (!ev) return { sukses: false, alasan: 'TIDAK_ADA' };
+    if (keadaanBacaan(jid, ev.tanggal) !== ev.sesudah) return { sukses: false, alasan: 'SUDAH_BERUBAH' };
+
+    const { user, log } = JSON.parse(ev.sebelum);
+    db.prepare(`UPDATE users SET ${KOLOM_POSISI.map((k) => `${k} = ?`).join(', ')} WHERE jid = ?`)
+      .run(...KOLOM_POSISI.map((k) => user[k]), jid);
+    if (!log) {
+      db.prepare('DELETE FROM log_bacaan_harian WHERE user_jid = ? AND tanggal = ?').run(jid, ev.tanggal);
+    } else {
+      db.prepare(`UPDATE log_bacaan_harian SET ${KOLOM_LOG.map((k) => `${k} = ?`).join(', ')} WHERE user_jid = ? AND tanggal = ?`)
+        .run(...KOLOM_LOG.map((k) => log[k]), jid, ev.tanggal);
+    }
+    db.prepare('UPDATE bacaan_event SET dibatalkan_pada = ? WHERE id = ?').run(new Date().toISOString(), ev.id);
+    return { sukses: true, label: ev.label };
+  })();
+}
+
 // ========== POWER USER & FEEDBACK ==========
 
 const KATEGORI_FEEDBACK = ['BUG', 'SARAN', 'KELUHAN', 'LAIN'];
@@ -1433,6 +1560,13 @@ function catatDigestTerkirim(jumlah) {
 }
 
 module.exports = {
+  // histori & riwayat bacaan
+  getHistoriAgent,
+  catatDenganRiwayat,
+  batalkanBacaanTerakhir,
+  getBatasJuz,
+  MAKS_KARTU_SEKALI_KIRIM,
+
   // aktivitas & events
   catatInteraksi,
   hitungHariDiam,

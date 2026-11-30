@@ -64,6 +64,8 @@ const {
   // chat history (untuk agent)
   simpanChatHistory,
   getChatHistory,
+  getHistoriAgent,
+  MAKS_KARTU_SEKALI_KIRIM,
   setSudahLaporSesiIni,
   setGroupSosialJikaBelumAda,
   hitungSisaProgressUser,
@@ -89,6 +91,7 @@ const {
   db,
 } = require('./db');
 const notifikasi = require('./notifikasi');
+const router = require('./router');
 const groqAI = require('./groq');
 const {
   toolsPersonalUntuk,
@@ -162,6 +165,8 @@ function getRegisteredTargets() {
 }
 
 // ========== PESAN STATIS ==========
+
+const PESAN_SUDAH_DIPROSES = 'Sudah Dawam proses ya 👍 Cek kiriman di atas.';
 
 const CAPTION_KARTU_ARAB = (suratAyat) => suratAyat;
 const CAPTION_KARTU_TERJEMAH = (suratAyat) => `Terjemah: ${suratAyat}`;
@@ -368,7 +373,8 @@ function terimaPesanMasuk(message) {
     console.log(`\n📩 Pesan masuk dari ${sender}: "${textAsli}"`);
     // Antrean per chat: dua pesan cepat dari user yang sama tidak lagi jalan paralel
     // (mencegah kartu dobel / histori acak-acakan).
-    jalankanBerurutan(`dm|${sender}`, () => handleIncomingMessage(sender, textAsli, text));
+    const media = textAsli ? null : jenisMedia(message);
+    jalankanBerurutan(`dm|${sender}`, () => handleIncomingMessage(sender, textAsli, text, media));
   }
 }
 
@@ -387,6 +393,13 @@ function bukaPembungkusPesan(isi) {
 function ambilTeksPesan(message) {
   const isi = bukaPembungkusPesan(message.message);
   return (isi?.conversation || isi?.extendedTextMessage?.text || '').trim();
+}
+
+// Jenis media yang belum bisa dibaca Dawam (stiker & reaksi sengaja dibiarkan tanpa balasan).
+const NAMA_MEDIA = { audioMessage: 'pesan suara', imageMessage: 'gambar', videoMessage: 'video', documentMessage: 'dokumen' };
+function jenisMedia(message) {
+  const isi = bukaPembungkusPesan(message.message);
+  return Object.keys(NAMA_MEDIA).find((k) => isi?.[k]) ? NAMA_MEDIA[Object.keys(NAMA_MEDIA).find((k) => isi?.[k])] : null;
 }
 
 // Di grup, pilih JID berformat @s.whatsapp.net kalau tersedia; fallback ke participant apa adanya.
@@ -568,7 +581,7 @@ async function kirimPesan(jid, text, jedaMsSebelum = 0) {
 
 // ========== HANDLER PESAN PERSONAL ==========
 
-async function handleIncomingMessage(jid, textAsli, textLower) {
+async function handleIncomingMessage(jid, textAsli, textLower, media = null) {
   // Perintah operator (/power ..., /feedback ...) ditangani sebelum cek registrasi, supaya operator
   // tidak perlu onboarding dulu. Dari nomor lain, "/power" diperlakukan sebagai pesan biasa.
   if (power.isOperator(jid) && power.adalahPerintahOperator(textAsli)) {
@@ -638,16 +651,38 @@ async function handleIncomingMessage(jid, textAsli, textLower) {
     user.state = 'IDLE';
   }
 
-  if (!textAsli || textAsli.length < 2) {
-    console.log('(Pesan terlalu pendek/kosong, diabaikan)');
+  if (!textAsli) {
+    if (media) await kirimPesan(jid, `Maaf, Dawam belum bisa membaca ${media} 🙏 Ketik saja ya.`);
     return;
   }
 
+  // Histori diambil SEBELUM pesan ini disimpan, supaya pesannya tidak dobel di prompt.
+  const histori = getHistoriAgent(jid, 20);
   simpanChatHistory(jid, 'user', textAsli);
+
+  let kartuTerkirim = false;
+  const kirimBacaan = async (opsi) => {
+    const hasilKirim = await kirimBacaanLanjutanUntukAgent(jid, opsi);
+    if (hasilKirim.sukses) kartuTerkirim = true;
+    return hasilKirim;
+  };
+
+  // Balasan yang maksudnya jelas dijawab langsung tanpa AI (lihat router.js).
+  const balasanCepat = await router.jawabCepat(jid, textAsli, {
+    kirimBacaanLanjutan: kirimBacaan,
+    kirimTerjemahBacaan: () => kirimTerjemahBacaanUntukAgent(jid),
+    kirimAlkahfi: () => kirimCardAlkahfiLanjutan(jid),
+  }, `cepat-${Date.now()}`);
+  if (balasanCepat) {
+    if (state === 'WAITING_ALASAN_TIDAK_BACA') setUserState(jid, 'IDLE');
+    await sock.sendMessage(jid, { text: balasanCepat });
+    simpanChatHistory(jid, 'assistant', balasanCepat);
+    return;
+  }
 
   const konteks = {
     jid,
-    kirimBacaanLanjutan: () => kirimBacaanLanjutanUntukAgent(jid),
+    kirimBacaanLanjutan: kirimBacaan,
     kirimTerjemahBacaan: () => kirimTerjemahBacaanUntukAgent(jid),
     kirimAlkahfi: () => kirimCardAlkahfiLanjutan(jid),
     kirimKeGrup: async (targetGroupJid, text) => {
@@ -663,14 +698,17 @@ async function handleIncomingMessage(jid, textAsli, textLower) {
 
   // Konteks "baru ditanya kenapa belum sempat baca" berlaku untuk SATU balasan saja; setelah itu
   // dilepas (dulu menggantung dan terus dimasukkan ke prompt di setiap pesan berikutnya).
-  const systemPrompt = buatPromptPersonal(user, { powerUser: power.isPowerUser(jid) });
+  const systemPrompt = buatPromptPersonal(user, {
+    powerUser: power.isPowerUser(jid),
+    ringkasan: ringkasanUser(user),
+  });
   if (state === 'WAITING_ALASAN_TIDAK_BACA') setUserState(jid, 'IDLE');
 
   tandaiMengetik(jid);
   const hasil = await jalankanAgentDawam({
     systemPrompt,
     tools: toolsPersonalUntuk(jid),
-    historiChat: getChatHistory(jid, 12),
+    historiChat: histori,
     pesanBaru: textAsli,
     eksekutorTools: EKSEKUTOR_PERSONAL,
     konteks,
@@ -680,12 +718,28 @@ async function handleIncomingMessage(jid, textAsli, textLower) {
     console.log(`⚠️  Agent gagal/kosong untuk ${jid}: ${hasil.error}`);
     catatEvent(jid, 'AI_GAGAL', String(hasil.error).slice(0, 200));
     peringatkanOperator('ai', `AI gagal menjawab. ${hasil.error}`);
-    await sock.sendMessage(jid, { text: PESAN_AGENT_GANGGUAN });
+    await sock.sendMessage(jid, { text: kartuTerkirim ? PESAN_SUDAH_DIPROSES : PESAN_AGENT_GANGGUAN });
     return;
   }
 
+  // Setelah AI bicara, jawaban pendek berikutnya mengacu ke ucapan AI; kecuali baru saja kirim kartu.
+  if (kartuTerkirim) router.setKonteks(jid, 'KARTU');
+  else router.hapusKonteks(jid);
+
   await sock.sendMessage(jid, { text: hasil.jawabanFinal });
   simpanChatHistory(jid, 'assistant', hasil.jawabanFinal);
+}
+
+// Keadaan user saat ini untuk prompt AI.
+function ringkasanUser(user) {
+  const progres = hitungSisaProgressUser(user.jid);
+  return {
+    posisi: getBacaanByUrutan(user.last_sent_bacaan_id)?.surat_ayat || null,
+    juz: progres.juz_sekarang ?? null,
+    persenHariIni: progres.persen_target_hari_ini ?? null,
+    persenKhatam: progres.persen_progres_keseluruhan ?? null,
+    jedaSampai: sedangJeda(user) ? user.jeda_sampai : null,
+  };
 }
 
 // ---- Sub-handler: ONBOARDING conversational ----
@@ -824,7 +878,7 @@ function buatCatatanSetelahKirimBacaan(modeArabSaja, statusPace, target, selisih
 
   let bagianPace = '';
   if (statusPace === 'DI_BAWAH_PACE') {
-    bagianPace = ` User punya target cepat (1 juz per ${target} hari) dan statusnya "${selisihTampilan}" dari target hari ini (field ini berupa PERSEN dan SUDAH termasuk kata "kurang"/"lebih" di depannya, jangan ditambah kata "kurang" lagi). WAJIB sebutkan angka persen ini APA ADANYA secara konkret di tengah kalimat (contoh gaya: "${selisihTampilan} lagi buat nutup target hari ini, dikit banget!"), jangan dikonversi ulang/dihitung ulang, jangan menyebut jumlah kartu/halaman, lalu beri semangat singkat.`;
+    bagianPace = ` User punya target (1 juz per ${target} hari) dan statusnya "${selisihTampilan}" dari target hari ini (field ini berupa PERSEN dan SUDAH termasuk kata "kurang"/"lebih" di depannya, jangan ditambah kata "kurang" lagi). WAJIB sebutkan angka persen ini APA ADANYA (contoh gaya: "${selisihTampilan} lagi buat target hari ini."), jangan dihitung ulang, jangan menyebut jumlah kartu/halaman. Bilang "tinggal sedikit" HANYA kalau kurangnya 30% atau kurang.`;
   } else if (statusPace === 'SUDAH_CAPAI_PACE') {
     bagianPace = ` User SUDAH mencapai 100% target pace hari ini (1 juz per ${target} hari), malah ${selisihTampilan} dari target. WAJIB sebutkan eksplisit bahwa target hari ini sudah tercapai/100% (jangan cuma tersirat) dan beri apresiasi hangat.`;
   }
@@ -832,7 +886,26 @@ function buatCatatanSetelahKirimBacaan(modeArabSaja, statusPace, target, selisih
   return bagianDasar + bagianMode + bagianPace;
 }
 
-async function kirimBacaanLanjutanUntukAgent(jid) {
+// Berapa kartu untuk permintaan ini: angka yang diminta, sisa target hari ini, pilihan tetap user, atau
+// mengikuti tempo target.
+function tentukanJumlahDiminta(user, { jumlah = null, sampaiTarget = false } = {}) {
+  const batasi = (n) => Math.min(MAKS_KARTU_SEKALI_KIRIM, Math.max(1, n));
+  if (jumlah) return batasi(jumlah);
+  if (sampaiTarget) {
+    const sisa = hitungSisaProgressUser(user.jid).selisih_kartu;
+    if (sisa > 0) return batasi(sisa);
+  }
+  return user.kartu_per_kirim ? batasi(user.kartu_per_kirim) : tentukanJumlahKartuPerKirim(user.target_juz_per_hari);
+}
+
+// "Al-Mujadalah 1-6" untuk satu surat, "An-Nas 1 s/d Al-Baqarah 5" kalau lintas surat.
+function sebutRentangKartu(awal, akhir) {
+  if (awal === akhir) return akhir.surat_ayat;
+  if (awal.surat_mulai === akhir.surat_selesai) return `${awal.surat_mulai} ${awal.ayat_mulai}-${akhir.ayat_selesai}`;
+  return `${awal.surat_mulai} ${awal.ayat_mulai} s/d ${akhir.surat_selesai} ${akhir.ayat_selesai}`;
+}
+
+async function kirimBacaanLanjutanUntukAgent(jid, opsi = {}) {
   const user = getUser(jid);
 
   if (user.bentuk_bacaan === 'reminder') {
@@ -857,13 +930,14 @@ async function kirimBacaanLanjutanUntukAgent(jid) {
   const urutanMax = getUrutanMax();
   const modeArabSaja = user.mode_baca_arab_saja === 1;
   const jenisDikirim = modeArabSaja ? 'arab' : 'indo';
-  const jumlahKartuPerKirim = tentukanJumlahKartuPerKirim(user.target_juz_per_hari);
+  const jumlahKartuPerKirim = tentukanJumlahDiminta(user, opsi);
 
   let urutanSekarang = user.last_sent_bacaan_id || 0;
   let startBacaanId = user.start_bacaan_id || 0;
   const hariIniISO = tanggalHariIniISO();
 
   let barusanKhatamSekaliSaja = false;
+  let bacaanPertamaTerkirim = null;
   let bacaanTerakhirTerkirim = null;
   let jumlahBerhasilTerkirim = 0;
   let kartuLanjutanDikirim = false;
@@ -914,6 +988,7 @@ async function kirimBacaanLanjutanUntukAgent(jid) {
       urutanSekarang = nextUrutan;
     }
 
+    bacaanPertamaTerkirim = bacaanPertamaTerkirim || bacaan;
     bacaanTerakhirTerkirim = bacaan;
     jumlahBerhasilTerkirim++;
 
@@ -932,6 +1007,10 @@ async function kirimBacaanLanjutanUntukAgent(jid) {
   resetNoResponse(jid);
   setSudahLaporSesiIni(jid, true);
 
+  // Dicatat di histori supaya AI tahu apa yang baru saja dikirim.
+  const rentang = sebutRentangKartu(bacaanPertamaTerkirim, bacaanTerakhirTerkirim);
+  simpanChatHistory(jid, 'assistant', `(kartu bacaan terkirim: ${rentang})`);
+
   // Status pace dihitung SEKALI di akhir batch (bukan tiap kartu), berdasarkan akumulasi
   // total hari ini -- lebih akurat daripada status per-kartu yang bisa berubah2 di tengah.
   const { status: statusPace, selisihTampilan } = hitungStatusPaceUntukAgent(jid);
@@ -945,7 +1024,7 @@ async function kirimBacaanLanjutanUntukAgent(jid) {
 
   return {
     sukses: true,
-    surat_ayat: bacaanTerakhirTerkirim.surat_ayat,
+    surat_ayat: rentang,
     juz: bacaanTerakhirTerkirim.juz,
     jenis_dikirim: jenisDikirim,
     barusan_khatam: barusanKhatamSekaliSaja,
@@ -1075,6 +1154,7 @@ async function kirimPengingat(slot, jid, sekarang = new Date()) {
   if (rencana.pamit) tandaiPamit(jid);
   if (infoJadwal) tandaiInfoJadwal(jid);
   if (rencana.tilawah) {
+    router.setKonteks(jid, 'TAWARAN');
     setSudahLaporSesiIni(jid, false);
     setWaktuTawaranTerakhir(jid, sekarang.toISOString());
   }
