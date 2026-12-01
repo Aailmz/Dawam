@@ -15,6 +15,9 @@ const {
   default: makeWASocket,
   useMultiFileAuthState,
   DisconnectReason,
+  fetchLatestWaWebVersion,
+  fetchLatestBaileysVersion,
+  Browsers,
 } = require('@whiskeysockets/baileys');
 const qrcode = require('qrcode-terminal');
 const cron = require('node-cron');
@@ -201,12 +204,25 @@ const PESAN_GROUP_SETUP_FALLBACK =
 
 let sock;
 
+async function resolveVersion() {
+  try {
+    const live = await fetchLatestWaWebVersion();
+    if (live.isLatest) return live.version;
+  } catch (err) {
+    console.warn('fetchLatestWaWebVersion gagal, fallback:', err.message);
+  }
+  const fallback = await fetchLatestBaileysVersion();
+  return fallback.version;
+}
 async function startBot() {
   const { state, saveCreds } = await useMultiFileAuthState('auth_session');
+  const version = await resolveVersion();
 
   sock = makeWASocket({
     auth: state,
-    printQRInTerminal: true,
+    version,
+    browser: Browsers.ubuntu('Chrome'),
+    // printQRInTerminal: true,  <- hapus, sudah deprecated dan kamu sudah handle qr manual di bawah
   });
 
   sock.ev.on('creds.update', saveCreds);
