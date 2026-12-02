@@ -13,7 +13,7 @@ const MAX_TOOL_ITERATIONS = 6; // +1 cadangan untuk satu kali teguran klaim-terc
 
 // Tool yang benar-benar menulis catatan bacaan ke log harian.
 // Termasuk pencatat feedback power user, supaya "feedback sudah tercatat" setelah tool sukses tidak ditegur.
-const NAMA_TOOL_PENCATAT = ['lapor_bacaan_manual', 'lapor_bacaan_by_ayat', 'koreksi_catatan_bacaan', 'kirim_bacaan_lanjutan', 'kirim_feedback_dawam', 'ubah_feedback_dawam'];
+const NAMA_TOOL_PENCATAT = ['lapor_bacaan_manual', 'lapor_bacaan_by_ayat', 'koreksi_catatan_bacaan', 'kirim_bacaan_lanjutan', 'kirim_feedback_dawam', 'ubah_feedback_dawam', 'batalkan_laporan_terakhir', 'catat_masukan_user'];
 // Tool baca: kalau dipanggil, kata "tercatat" di jawaban kemungkinan cuma menyebut data lama.
 const NAMA_TOOL_BACA = ['get_progress_user', 'tanya_bacaan_hari_lain', 'get_rekap_progress_grup', 'get_pengaturan_user', 'get_feedback_saya'];
 // Klaim bentuk lampau "sudah dicatat" -- sengaja tidak menangkap "nanti aku catat" (rencana).
@@ -30,6 +30,16 @@ const { rapikanJawabanAi } = require('./groq');
  * @param {object} konteks - { jid, groupJid?, kirimBacaan?, ... } untuk eksekutor
  * @returns {{ jawabanFinal: string|null, error: string|null }}
  */
+// Tool yang efeknya terlihat user. Model kadang memanggilnya dua kali dalam satu giliran.
+// Nilai true = cukup sekali apa pun argumennya; false = dianggap sama hanya kalau argumennya sama.
+const SEKALI_PER_GILIRAN = {
+  kirim_bacaan_lanjutan: true,
+  kirim_alkahfi_lanjutan: true,
+  kirim_terjemah_bacaan: false,
+  broadcast_ke_grup_sosial: false,
+  lapor_bacaan_manual: false,
+};
+
 let counterGiliran = 0;
 
 async function jalankanAgentDawam({ systemPrompt, tools, historiChat, pesanBaru, eksekutorTools, konteks }) {
@@ -46,6 +56,7 @@ async function jalankanAgentDawam({ systemPrompt, tools, historiChat, pesanBaru,
   let sudahDitegurKlaimPalsu = false;
   const toolSukses = new Set();
   const toolDipanggil = new Set();
+  const sudahDijalankan = new Set();
   const adaToolLapor = tools.some((t) => NAMA_TOOL_PENCATAT.includes(t.function?.name));
 
   while (iterasi < MAX_TOOL_ITERATIONS) {
@@ -114,11 +125,19 @@ async function jalankanAgentDawam({ systemPrompt, tools, historiChat, pesanBaru,
       console.log(`🔧 Agent manggil tool: ${namaFungsi}(${JSON.stringify(argumen)})`);
 
       let hasilTool;
+      const kunciSekali = namaFungsi in SEKALI_PER_GILIRAN
+        ? `${namaFungsi}|${SEKALI_PER_GILIRAN[namaFungsi] ? '' : JSON.stringify(argumen)}`
+        : null;
       try {
         const fungsiEksekutor = eksekutorTools[namaFungsi];
-        hasilTool = fungsiEksekutor
-          ? await fungsiEksekutor(argumen, konteks)
-          : { error: `Tool ${namaFungsi} tidak dikenali.` };
+        if (kunciSekali && sudahDijalankan.has(kunciSekali)) {
+          hasilTool = { sukses: true, sudah_dijalankan: true, catatan_untuk_ai: 'Sudah dijalankan di giliran ini. JANGAN panggil lagi, langsung balas user.' };
+        } else {
+          hasilTool = fungsiEksekutor
+            ? await fungsiEksekutor(argumen, konteks)
+            : { error: `Tool ${namaFungsi} tidak dikenali.` };
+          if (kunciSekali && hasilTool?.sukses === true) sudahDijalankan.add(kunciSekali);
+        }
       } catch (err) {
         console.error(`❌ Error eksekusi tool ${namaFungsi}:`, err.message);
         hasilTool = { error: `Gagal eksekusi: ${err.message}` };

@@ -12,11 +12,12 @@ const MODEL = process.env.AI_MODEL;
 // ========== SYSTEM PROMPT DASAR (karakter Dawam) ==========
 
 const SYSTEM_PROMPT = `Kamu adalah "Dawam", asisten WhatsApp islami yang ramah dan hangat.
-Tugasmu mengingatkan pengguna shalat 5 waktu dan menemani mereka tilawah Al-Qur'an harian.
+Tugasmu mengingatkan pengguna shalat dan menemani mereka tilawah Al-Qur'an harian.
 
 Gaya bicaramu:
 - Hangat, lembut, tidak menggurui, tidak kaku seperti robot
-- Islami tapi natural, sesekali sisipkan ayat/hadits pendek yang relevan (opsional, jangan dipaksakan tiap pesan)
+- Islami tapi natural
+- DILARANG mengutip, menerjemahkan, atau memparafrase ayat Al-Qur'an maupun hadits (termasuk "Allah berfirman", "Rasulullah bersabda", "QS.", "HR.")
 - Selalu panggil nama pengguna kalau nama diberikan
 - Singkat, padat, tidak bertele-tele (ini WhatsApp, bukan artikel)
 - Tidak menghakimi kalau pengguna menolak/menunda
@@ -32,123 +33,6 @@ ATURAN PENULISAN WAJIB (PELANGGARAN = FATAL):
 - Kalau pesan lebih dari 2 kalimat atau memuat beberapa gagasan (sapaan, isi, penutup/ayat), PECAH jadi beberapa paragraf pendek (1-2 kalimat per paragraf) dipisah SATU baris kosong, jangan ditumpuk jadi satu blok teks panjang.`;
 
 
-
-// ========== GENERATE PESAN DINAMIS (existing, tidak berubah) ==========
-
-async function generateReminderSholat(namaWaktu, namaUser) {
-  const prompt = `Ini adalah pesan BARU yang kamu mulai sendiri (bukan balasan ke pesan user manapun). Buatkan SATU pesan singkat (maksimal 3-4 kalimat) untuk mengingatkan ${namaUser} bahwa waktu sholat ${namaWaktu} telah tiba.
-Pesan ini BOLEH diawali salam "Assalamu'alaikum" karena ini pesan pembuka dari kamu, TAPI jangan membalas seolah merespons salam dari user (user tidak mengirim salam apapun).
-Variasikan gaya bahasanya, jangan selalu sama persis tiap kali diminta.
-Boleh sesekali selipkan potongan ayat Qur'an atau hadits pendek yang relevan dengan shalat, tapi tidak wajib di setiap pesan.
-Balas HANYA dengan isi pesannya saja, tanpa tanda kutip, tanpa penjelasan tambahan.`;
-
-  return await callGroqText(prompt, 300);
-}
-
-async function generateTawaranNgaji(namaUser) {
-  const prompt = `Buatkan SATU pesan singkat (maksimal 3-4 kalimat) untuk menanyakan kepada ${namaUser} apakah dia siap melanjutkan tilawah Al-Qur'an hari ini, setelah sebelumnya diingatkan shalat.
-Di akhir pesan, minta dia membalas dengan kata-kata sederhana seperti "ya" atau "nanti".
-Variasikan gaya bahasanya tiap kali diminta, jangan selalu template yang sama.
-Balas HANYA dengan isi pesannya saja, tanpa tanda kutip, tanpa penjelasan tambahan.`;
-
-  return await callGroqText(prompt, 400);
-}
-
-/**
- * Versi khusus gender P: sisipkan info soal mode terjemah-saja untuk halangan (§6.2a).
- * Dipakai HANYA sekali, saat tawaran baca pertama kali dikirim ke user gender P.
- */
-async function generateTawaranNgajiUntukP(namaUser) {
-  const prompt = `Buatkan SATU pesan singkat (maksimal 4-5 kalimat) untuk menanyakan kepada ${namaUser} apakah dia siap melanjutkan tilawah Al-Qur'an hari ini, setelah sebelumnya diingatkan shalat.
-Di akhir pesan, minta dia membalas dengan kata-kata sederhana seperti "ya" atau "nanti".
-Sisipkan juga satu kalimat santai yang menjelaskan bahwa kalau suatu saat dia lagi halangan (haid) dan tidak sedang memegang mushaf, dia bisa bilang ke bot kapan saja dan bot akan kirimkan artinya saja.
-Variasikan gaya bahasanya tiap kali diminta, jangan selalu template yang sama.
-Balas HANYA dengan isi pesannya saja, tanpa tanda kutip, tanpa penjelasan tambahan.`;
-
-  return await callGroqText(prompt);
-}
-
-
-
-
-// ========== FUNGSI BARU PHASE 2: GENERATE PESAN ==========
-
-
-
-
-
-
-/**
- * Tawaran mode terjemah-saja untuk halangan, dikirim saat mencapai 3x tidak baca
- * dan user gender P sedang dalam mode normal (§7.2).
- */
-async function generateTawaranModeHalangan(namaUser) {
-  const prompt = `Buatkan SATU pesan singkat (2-3 kalimat) yang lembut untuk ${namaUser}, menanyakan dengan halus apakah mungkin dia sedang berhalangan (haid) sehingga belum sempat tilawah beberapa kali terakhir.
-Jelaskan kalau iya, dia bisa bilang saja ke bot dan nanti dikirimkan bacaan terjemahnya saja (tanpa perlu pegang mushaf Arab).
-Nada harus sangat sopan dan tidak asumtif/memaksa, ini hanya tawaran.
-Balas HANYA dengan isi pesannya saja, tanpa tanda kutip.`;
-
-  return await callGroqText(prompt);
-}
-
-/**
- * Pesan setelah 3x berturut-turut tidak membaca, menyisipkan motivasi personal user (§7.2).
- */
-async function generatePesanSetelah3xTidakBaca(namaUser, motivasiPersonal) {
-  const motivasiText = motivasiPersonal
-    ? `'${motivasiPersonal}'`
-    : `tidak ada catatan motivasi spesifik, jadi gunakan motivasi umum yang hangat`;
-
-  const prompt = `${namaUser} sudah 3 kali berturut-turut belum sempat tilawah. Buatkan SATU pesan (3-4 kalimat) yang:
-1. Menanyakan dengan lembut apa yang membuatnya belum sempat, TANPA menghakimi sama sekali.
-2. Mengingatkan dia dengan motivasi personalnya sendiri, yaitu: ${motivasiText} -- gunakan ini sebagai pengingat hangat, BUKAN tekanan atau kalimat menyalahkan.
-Balas HANYA dengan isi pesannya saja, tanpa tanda kutip.`;
-
-  return await callGroqText(prompt);
-}
-
-
-// ========== PARSING INTENT JAWABAN (existing, tidak berubah) ==========
-
-async function parseIntentJawaban(pesanUser) {
-  const prompt = `Seorang pengguna ditanya apakah dia siap melanjutkan tilawah Al-Qur'an. Dia menjawab:
-
-"${pesanUser}"
-
-Klasifikasikan jawaban ini ke SALAH SATU dari tiga kategori berikut:
-- YA (kalau dia setuju/mau/siap, dalam bentuk apapun termasuk informal seperti "boleh", "gas", "siap", emoji positif, dll)
-- TIDAK (kalau dia menolak/menunda, seperti "nanti", "belum", "sibuk", "engga dulu", dll)
-- TIDAK_JELAS (kalau jawabannya tidak bisa ditentukan, pertanyaan lain, atau sama sekali tidak relevan)
-
-Balas HANYA dengan satu kata: YA, TIDAK, atau TIDAK_JELAS. Tanpa penjelasan tambahan.`;
-
-  const hasil = await callGroqText(prompt, 100);
-
-  if (!hasil) {
-    console.log('⚠️  Groq gagal/kosong saat parsing intent, fallback ke keyword matching manual.');
-    return fallbackKeywordIntent(pesanUser);
-  }
-
-  const cleaned = hasil.trim().toUpperCase();
-
-  if (cleaned.includes('TIDAK_JELAS')) return 'TIDAK_JELAS';
-  if (cleaned.includes('TIDAK')) return 'TIDAK';
-  if (cleaned.includes('YA')) return 'YA';
-
-  console.log(`⚠️  Groq balas di luar format yang diharapkan: "${hasil}", pakai fallback keyword.`);
-  return fallbackKeywordIntent(pesanUser);
-}
-
-
-function fallbackKeywordIntent(pesanUser) {
-  const text = pesanUser.trim().toLowerCase();
-  const jawabanYa = ['ya', 'iya', 'mau', 'yes', 'y', 'boleh', 'siap', 'gas', 'oke', 'ok'];
-  const jawabanTidak = ['nanti', 'tidak', 'ga', 'gak', 'engga', 'enggak', 'no', 'belum'];
-
-  if (jawabanYa.includes(text)) return 'YA';
-  if (jawabanTidak.includes(text)) return 'TIDAK';
-  return 'TIDAK_JELAS';
-}
 
 // ========== FUNGSI BARU PHASE 2: PARSING ==========
 
@@ -213,13 +97,12 @@ Extract SEBANYAK MUNGKIN field berikut KALAU disebutkan/tersirat jelas di pesan 
 - name: nama panggilan (rapikan Kapital Awal Kata)
 - location: kota/daerah domisili (rapikan Kapital Awal Kata)
 - gender: "L" (laki-laki/akhi) atau "P" (perempuan/ukhti)
-- target_juz_per_hari: "6", "3", atau "1". PENTING soal satuan: angka ini artinya "1 JUZ PER BERAPA HARI", BUKAN jumlah juz per hari dan BUKAN total hari khatam keseluruhan. Jadi "6" = santai = butuh 6 hari untuk menyelesaikan 1 juz (paling lambat). "3" = sedang = 1 juz per 3 hari. "1" = cepat = 1 juz per hari (tercepat). Semakin BESAR angkanya, semakin SANTAI/LAMBAT temponya -- JANGAN disalahartikan jadi "semakin besar = semakin rajin/banyak juz per hari", itu TERBALIK.
-  User bisa jawab dengan ANGKA PILIHAN (1/2/3, sesuai urutan list yang ditawarkan: pilihan 1="6", pilihan 2="3", pilihan 3="1") ATAU teks bebas (misal "santai"/"3 hari"/"yang cepat"). Petakan ke salah satu dari "6"/"3"/"1" sesuai maksudnya -- kalau jawabannya angka pilihan "1" artinya target "6", angka pilihan "2" artinya target "3", angka pilihan "3" artinya target "1". Kalau ambigu, null.
-- motivasi_personal: cerita singkat apa yang bikin semangat baca Qur'an (simpan apa adanya, lowercase oke)
+- target_juz_per_hari: angka "1" sampai "60" dalam bentuk string, artinya "1 JUZ PER BERAPA HARI" (bukan jumlah juz per hari). Pilihan yang ditawarkan "12" (paling santai), "6", "3", "1"; kalau user menyebut angka hari lain pakai angka itu. Kalau ambigu atau pesannya berupa pertanyaan, null.
+- cara_baca: "kartu" (mau dikirimi gambar bacaan) atau "reminder" (baca dari mushaf/aplikasi sendiri)
 - mulai_surat: nama surat kalau user sebut mau mulai dari situ ATAU string "dari awal" kalau user eksplisit bilang mau mulai dari Al-Fatihah/dari awal/tidak masalah dimulai darimana. HANYA null kalau pertanyaan ini belum terjawab sama sekali di pesan ini.
 
 Field yang TIDAK disebutkan di pesan ini -> null. Balas JSON:
-{"name": null, "location": null, "gender": null, "target_juz_per_hari": null, "motivasi_personal": null, "mulai_surat": null}`;
+{"name": null, "location": null, "gender": null, "cara_baca": null, "target_juz_per_hari": null, "mulai_surat": null}`;
 
   try {
     const completion = await groq.chat.completions.create({
@@ -242,67 +125,6 @@ Field yang TIDAK disebutkan di pesan ini -> null. Balas JSON:
     console.error('❌ Gagal extractDataOnboarding:', err.message);
     return {};
   }
-}
-
-/**
- * Generate pesan natural: terima kasih atas info yang baru masuk (kalau ada),
- * lalu tanya field berikutnya yang masih kosong, ngobrol bukan nge-form.
- */
-async function generateLanjutanOnboarding(namaUser, fieldBaruTerisi, fieldMasihKosong, pesanUserTerakhir) {
-  if (fieldMasihKosong.length === 0) return null; // sudah lengkap, dihandle terpisah
-
-  const labelField = {
-    name: 'nama panggilan',
-    location: 'domisili/kota',
-    gender: 'akhi atau ukhti',
-    target_juz_per_hari: 'target khatam (6 hari/3 hari/1 hari per juz)',
-    motivasi_personal: 'apa yang bikin semangat baca Qur an kalau lagi males',
-    mulai_surat: 'mau mulai tilawah dari surat apa (boleh skip, defaultnya dari awal)',
-  };
-
-  const fieldBerikutnya = labelField[fieldMasihKosong[0]];
-
-  const infoTargetKhatam = fieldBaruTerisi.includes('target_juz_per_hari')
-    ? '\n\nCATATAN KHUSUS: salah satu info yang baru masuk itu target_juz_per_hari. Kalau mau konfirmasi balik ke user, SEBUTKAN APA ADANYA dalam bentuk "1 juz per X hari" (misal target "6" = "1 juz tiap 6 hari, santai ya" / target "3" = "1 juz per 3 hari" / target "1" = "1 juz tiap hari, cepat nih"). JANGAN PERNAH menghitung ulang atau mengonversi ke bentuk lain (misal JANGAN bilang "berarti X juz sehari" atau "Y juz dalam seminggu") -- itu gampang kebalik dan salah hitung, cukup sebutkan temponya apa adanya.'
-    : '';
-
-  const prompt = `Kamu lagi kenalan santai sama ${namaUser || 'user baru'} lewat chat, ngumpulin info buat setup tilawah-nya (nama, domisili, gender akhi/ukhti, target khatam, motivasi, mulai dari surat apa).
-
-Pesan terakhir dari user: "${pesanUserTerakhir}"
-${fieldBaruTerisi.length > 0 ? `Info yang baru aja kamu dapet dari pesan itu: ${fieldBaruTerisi.join(', ')}.` : 'Belum ada info baru yang ketangkep dari pesan ini (mungkin kurang jelas).'}${infoTargetKhatam}
-
-Yang masih perlu kamu tanyakan berikutnya: ${fieldBerikutnya}.
-
-Buatkan SATU balasan singkat, ngobrol natural kayak temen kenalan -- KALAU ada info baru, respon dulu singkat (contoh: "wah dari Bandung ya" / "oke Rina, salam kenal!"), baru lanjut nanya hal berikutnya dengan santai, JANGAN kaku kayak form/kuesioner.
-KHUSUS kalau field berikutnya soal target khatam: jelaskan dulu singkat bahwa ini soal "butuh berapa hari buat nyelesain 1 juz" (biar tidak ambigu), lalu tampilkan 3 pilihannya sebagai list bernomor (1, 2, 3) biar user bisa jawab pakai angka ATAU tulisannya bebas, format persis begini di akhir pesanmu:
-1. 1 juz per 6 hari (santai)
-2. 1 juz per 3 hari (sedang)
-3. 1 juz per 1 hari (cepat)
-Balas HANYA isi pesannya, tanpa tanda kutip.`;
-
-  return await callGroqText(prompt, 300);
-}
-
-/**
- * CTA personal setelah onboarding selesai -- menyinggung balik data yang baru
- * dikasih user (motivasi, target) biar kerasa didengar, bukan cuma "data tercatat"
- * generik, lalu kasih tau next step konkret (reminder sholat bakal mulai, dll).
- */
-async function generateCTASetelahOnboarding(nama, motivasiPersonal, targetJuzPerHari, lokasi) {
-  const adaMotivasi = !!motivasiPersonal;
-
-  const instruksiArah = adaMotivasi
-    ? `Dia tadi bilang motivasi personalnya: "${motivasiPersonal}". Gunakan INI sebagai titik pancingan obrolan -- perdalam santai dari situ, kepoin dikit yang related ke motivasinya itu sendiri (bukan soal ibadah/tilawah-nya, tapi soal HAL ITU sendiri sebagai bagian hidupnya). Misal kalau motivasinya nyebut suatu barang/impian/orang/kebiasaan, tanya lebih jauh soal itu dengan nada santai dan penasaran kayak temen, bukan analisis serius.`
-    : `Dia tidak kasih motivasi personal spesifik, jadi tanya hal random soal dirinya sebagai orang (kesibukan, hobi, dll).`;
-
-  const prompt = `${nama} baru aja SELESAI onboarding sama kamu (Dawam) dan baru dikasih penjelasan soal cara kerja Dawam. Domisilinya di ${lokasi}.
-
-${instruksiArah}
-
-Buatkan SATU pesan PENDEK (1 kalimat saja, berupa pertanyaan), nada santai dan penasaran kayak temen ngobrol, BUKAN interogasi/formal. SAMA SEKALI JANGAN menyinggung sholat, tilawah, Qur'an, target khatam, ibadah, atau apapun yang berhubungan dengan fitur Dawam -- itu topik terpisah yang sudah selesai dibahas sebelumnya, ini murni obrolan kenalan personal.
-Balas HANYA isi pesannya, tanpa tanda kutip.`;
-
-  return await callGroqText(prompt, 300);
 }
 
 // ========== FUNGSI BARU PHASE 3: FITUR SOSIAL GRUP ==========
@@ -476,20 +298,10 @@ module.exports = {
   hapusDashTerlarang,
   pecahParagraf,
   rapikanJawabanAi,
-  generateReminderSholat,
-  generateTawaranNgaji,
-  parseIntentJawaban,
-
-  // phase 2 - generate
-  generateTawaranNgajiUntukP,
-  generateTawaranModeHalangan,
-  generatePesanSetelah3xTidakBaca,
 
   // phase 2 - parsing
   parseSuratAyatDariJawaban,
   extractDataOnboarding,
-  generateLanjutanOnboarding,
-  generateCTASetelahOnboarding,
 
   // phase 3 - sosial grup
   generateKalimatMotivasiRekapHarian,

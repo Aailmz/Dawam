@@ -3,3 +3,6 @@ auth_session/
 dawam.db
 .env
 *.log
+# database berisi data user asli
+*.db
+backups/
