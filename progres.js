@@ -96,18 +96,20 @@ function rekapPribadi(jid, hariIni = db.tanggalHariIniISO()) {
 // Saran ganti target dari capaian 7 hari terakhir (butuh minimal 7 hari sejak mulai). Hanya saran.
 function saranTarget(jid, hariIni = db.tanggalHariIniISO()) {
   const user = db.getUser(jid);
-  const pilihan = db.OPSI_TARGET_VALID; // dari paling santai ke paling cepat
-  const posisi = pilihan.indexOf(user.target_juz_per_hari);
-  if (posisi < 0 || !user.tanggal_mulai_baca || user.tanggal_mulai_baca > mundurHari(hariIni, 6)) return null;
+  const sekarang = Number(user.target_juz_per_hari);
+  const pilihan = db.OPSI_TARGET_VALID.map(Number); // dari paling santai ke paling cepat
+  if (!sekarang || !user.tanggal_mulai_baca || user.tanggal_mulai_baca > mundurHari(hariIni, 6)) return null;
   const logs = db.getLogBacaanHarianRange(jid, mundurHari(hariIni, 6), hariIni).filter((l) => l.jumlah_kartu > 0);
   if (logs.length < 3) return null;
   const target = db.hitungTargetHarian(user.target_juz_per_hari);
   const rasio = logs.reduce((a, l) => a + l.jumlah_kartu, 0) / (target * 7);
-  if (rasio < 0.4 && posisi > 0) {
-    return `Biar lebih ringan, mau coba 1 juz per ${pilihan[posisi - 1]} hari dulu? Bilang saja "ganti target".`;
+  const lebihSantai = [...pilihan].reverse().find((n) => n > sekarang);
+  const lebihCepat = pilihan.find((n) => n < sekarang);
+  if (rasio < 0.4 && lebihSantai) {
+    return `Biar lebih ringan, mau coba 1 juz per ${lebihSantai} hari dulu? Bilang saja "ganti target".`;
   }
-  if (rasio > 1.5 && posisi < pilihan.length - 1) {
-    return `Kamu sering jauh melewati target. Mau naik ke 1 juz per ${pilihan[posisi + 1]} hari? Bilang saja "ganti target".`;
+  if (rasio > 1.5 && lebihCepat) {
+    return `Kamu sering jauh melewati target. Mau naik ke 1 juz per ${lebihCepat} hari? Bilang saja "ganti target".`;
   }
   return null;
 }

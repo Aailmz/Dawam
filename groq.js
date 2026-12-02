@@ -97,7 +97,7 @@ Extract SEBANYAK MUNGKIN field berikut KALAU disebutkan/tersirat jelas di pesan 
 - name: nama panggilan (rapikan Kapital Awal Kata)
 - location: kota/daerah domisili (rapikan Kapital Awal Kata)
 - gender: "L" (laki-laki/akhi) atau "P" (perempuan/ukhti)
-- target_juz_per_hari: "12", "6", "3", atau "1", artinya "1 JUZ PER BERAPA HARI" (bukan jumlah juz per hari). "12" paling santai, "1" paling cepat. Petakan teks bebas ("santai", "3 hari", "sehari sejuz") ke salah satunya. Kalau ambigu atau pesannya berupa pertanyaan, null.
+- target_juz_per_hari: angka "1" sampai "60" dalam bentuk string, artinya "1 JUZ PER BERAPA HARI" (bukan jumlah juz per hari). Pilihan yang ditawarkan "12" (paling santai), "6", "3", "1"; kalau user menyebut angka hari lain pakai angka itu. Kalau ambigu atau pesannya berupa pertanyaan, null.
 - cara_baca: "kartu" (mau dikirimi gambar bacaan) atau "reminder" (baca dari mushaf/aplikasi sendiri)
 - mulai_surat: nama surat kalau user sebut mau mulai dari situ ATAU string "dari awal" kalau user eksplisit bilang mau mulai dari Al-Fatihah/dari awal/tidak masalah dimulai darimana. HANYA null kalau pertanyaan ini belum terjawab sama sekali di pesan ini.
 

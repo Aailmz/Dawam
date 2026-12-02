@@ -832,10 +832,12 @@ const FIELD_ONBOARDING_WAJIB = ['name', 'location', 'gender', 'cara_baca', 'targ
 // Satu-satunya sumber kebenaran untuk opsi target yang valid -- dipakai di tools.js,
 // groq.js (prompt extractDataOnboarding/parseTargetDariJawaban), dan index.js (fallback teks).
 // JANGAN hardcode ulang list ini di tempat lain.
+// Empat pilihan yang ditawarkan; user boleh memilih angka lain (1 juz per N hari).
 const OPSI_TARGET_VALID = ['12', '6', '3', '1'];
+const MAKS_HARI_PER_JUZ = 60;
 
 function isTargetValid(target) {
-  return OPSI_TARGET_VALID.includes(target);
+  return typeof target === 'string' && /^[1-9]\d?$/.test(target) && Number(target) <= MAKS_HARI_PER_JUZ;
 }
 
 function getFieldOnboardingKosong(jid) {
@@ -1031,6 +1033,24 @@ function hitungHalamanDitempuhDenganWrap(startBacaanId, posisiSekarangId) {
   return (totalKartuKeseluruhan() - startBacaanId) + posisiSekarangId;
 }
 
+// Titik mulai yang membuat jarak tempuh dari `posisi` sama dengan `jarak` (memperhitungkan putaran).
+function titikMulaiUntuk(posisi, jarak) {
+  const total = totalKartuKeseluruhan();
+  const d = total ? jarak % total : 0;
+  return posisi >= d ? posisi - d : total - (d - posisi);
+}
+
+// Pindahkan posisi bacaan karena laporan/koreksi. Progres khatam bertambah HANYA sebanyak `kredit`
+// (bacaan yang benar-benar dihitung): melompati atau pindah surat tidak menaikkan persen.
+function pindahkanPosisi(jid, posisiBaru, kredit = 0) {
+  const user = getUser(jid);
+  const sebelum = user.last_sent_bacaan_id
+    ? hitungHalamanDitempuhDenganWrap(user.start_bacaan_id || 0, user.last_sent_bacaan_id)
+    : 0;
+  updateLastSentBacaanId(jid, posisiBaru);
+  setStartBacaanId(jid, titikMulaiUntuk(posisiBaru, sebelum + Math.max(0, kredit)));
+}
+
 // Cek apakah user sudah khatam (muter penuh kembali ke/lewat titik start-nya sendiri).
 // targetNextId = id yang AKAN dikirim berikutnya (sebelum wrap-check di pemanggil).
 function sudahKhatamSetelahWrap(startBacaanId, idSebelumWrap, idSetelahWrap) {
@@ -1055,7 +1075,7 @@ function sudahKhatamSetelahKirim(startBacaanId, posisiSebelum, posisiSesudah) {
 // Target harian (kartu/hari) dari pilihan "1 juz per N hari". null kalau target tidak valid.
 function hitungTargetHarian(targetJuzPerHari) {
   if (!isTargetValid(String(targetJuzPerHari))) return null;
-  return Math.round(rataKartuPerJuz() / Number(targetJuzPerHari));
+  return Math.max(1, Math.round(rataKartuPerJuz() / Number(targetJuzPerHari)));
 }
 
 // Basis perhitungan: JARAK YANG SUDAH DITEMPUH dari titik mulai (start_bacaan_id),
@@ -1088,12 +1108,8 @@ function hitungSisaProgressUser(jid) {
 
   const hariBerjalan = hitungHariBerjalanUser(jid);
 
-  let halamanPerHari;
-  if (user.target_juz_per_hari === '12') halamanPerHari = rataKartuPerJuz() / 12;
-  else if (user.target_juz_per_hari === '6') halamanPerHari = rataKartuPerJuz() / 6;
-  else if (user.target_juz_per_hari === '3') halamanPerHari = rataKartuPerJuz() / 3;
-  else if (user.target_juz_per_hari === '1') halamanPerHari = rataKartuPerJuz() / 1;
-  else {
+  const halamanTarget = hitungTargetHarian(user.target_juz_per_hari);
+  if (!halamanTarget) {
     return {
       ada_target: false,
       target_juz_per_hari: user.target_juz_per_hari,
@@ -1108,7 +1124,6 @@ function hitungSisaProgressUser(jid) {
   // Target HARIAN murni -- tidak dikali hariBerjalan, tidak bawa-bawa defisit hari
   // sebelumnya. Dibandingkan dengan halaman yang ditempuh HARI INI SAJA, bukan
   // halamanDitempuh total sejak mulai.
-  const halamanTarget = Math.round(halamanPerHari);
   const logHariIni = getLogBacaanHarianByTanggal(jid, tanggalHariIniISO());
   const halamanDitempuhHariIni = logHariIni?.jumlah_kartu || 0;
   const selisihHalaman = halamanTarget - halamanDitempuhHariIni;
@@ -1788,6 +1803,8 @@ module.exports = {
   majukanTanggalTerakhirBaca,
   persenTargetPada,
   simpanMasukanUser,
+  titikMulaiUntuk,
+  pindahkanPosisi,
   hapusDataUser,
   tandaiDitanyaSuci,
   aturPengingatTunda,

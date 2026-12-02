@@ -207,7 +207,7 @@ const PERTANYAAN_ONBOARDING = {
   gender: () => 'Dawam ngobrol sama *Akhi* atau *Ukhti* nih? 😊',
   cara_baca: () => 'Biasanya mau tilawah pakai apa?\n\n*1* Dawam kirim kartu bacaan\n*2* Mushaf atau aplikasi sendiri, Dawam cukup ingatkan dan catat',
   target_juz_per_hari: () =>
-    'Tempo bacanya mau yang mana?\n\n*1* 1 juz per 12 hari (paling santai)\n*2* 1 juz per 6 hari\n*3* 1 juz per 3 hari\n*4* 1 juz per hari (paling cepat)',
+    'Tempo bacanya mau yang mana?\n\n*1* 1 juz per 12 hari (paling santai)\n*2* 1 juz per 6 hari\n*3* 1 juz per 3 hari\n*4* 1 juz per hari (paling cepat)\n\nMau yang lain? Ketik saja, misalnya *2 hari*',
 };
 
 const PESAN_ONBOARDING_SELESAI_TEMPLATE = (nama, lokasi, target) =>
@@ -821,8 +821,8 @@ function bacaJawabanOnboarding(field, teks) {
   if (field === 'target_juz_per_hari') {
     const pilihan = { 1: '12', 2: '6', 3: '3', 4: '1' };
     if (pilihan[t]) return { target_juz_per_hari: pilihan[t] };
-    const hari = t.match(/^(?:1 juz )?(?:per |tiap )?(12|6|3|1) hari\b/)?.[1];
-    if (hari) return { target_juz_per_hari: hari };
+    const hari = t.match(/^(?:1 juz )?(?:per |tiap )?([1-9]\d?) hari\b/)?.[1];
+    if (hari && Number(hari) <= 60) return { target_juz_per_hari: hari };
   }
   return null;
 }
@@ -928,8 +928,12 @@ function hitungStatusPaceUntukAgent(jid) {
 // target user -- user yang targetnya cepat (butuh banyak bacaan/hari) dikirim
 // beberapa kartu sekaligus biar tidak keseringan harus minta "lanjut" manual satu-satu.
 function tentukanJumlahKartuPerKirim(targetJuzPerHari) {
-  const peta = { '12': 1, '6': 2, '3': 3, '1': 6 };
-  return peta[targetJuzPerHari] || 1; // default 1 kalau belum ada target/tidak dikenali
+  const hari = Number(targetJuzPerHari); // "1 juz per N hari"
+  if (!hari) return 1; // belum ada target
+  if (hari === 1) return 6;
+  if (hari === 2) return 4;
+  if (hari <= 4) return 3;
+  return hari <= 8 ? 2 : 1;
 }
 
 function buatCatatanSetelahKirimBacaan(modeArabSaja, statusPace, target, selisihTampilan, suratAyat, namaUser) {

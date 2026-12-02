@@ -64,6 +64,12 @@ Pemasangan baru saja: `pm2 start ecosystem.config.js`, scan QR dari log, lalu `p
 `.env`: `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`, `OPERATOR_NUMBER`. Opsional: `DAWAM_BACKUP_DIR`,
 `DAWAM_LOG_LENGKAP=1` (log memuat nomor dan isi chat, hanya untuk debug).
 
+Persen khatam hanya naik sebanyak bacaan yang dikreditkan (melompat atau pindah posisi tidak menaikkannya).
+Untuk memperbaiki angka user lama yang jelas keliru, sekali saja setelah deploy:
+`node perbaiki_khatam.js` (hanya menampilkan), lalu `node perbaiki_khatam.js --terapkan`.
+
+Target tilawah: 1 juz per N hari, N = 1 sampai 60.
+
 Perintah operator di chat pribadi: `/stats` (juga dikirim otomatis 21:05), `/umumkan <teks>` ke semua grup
 aktif, serta `/power` dan `/feedback` di bawah.
 

@@ -317,8 +317,7 @@ const TOOLS_PERSONAL = [
         properties: {
           target_juz_per_hari: {
             type: 'string',
-            enum: ['12', '6', '3', '1'],
-            description: 'Target baru: khatam 1 juz per berapa hari. HANYA salah satu dari 4 nilai ini -- kalau user menyebut angka lain atau maksudnya ambigu, JANGAN panggil tool ini, tanyakan balik dulu ke user dengan menyebutkan ulang 4 pilihan yang ada.',
+            description: 'Target baru: 1 juz per berapa HARI, angka bulat 1 sampai 60 (misal "2" = 1 juz per 2 hari). Kalau maksud user ambigu, tanyakan dulu. Lebih dari 1 juz per hari belum bisa.',
           },
           motivasi_personal: {
             type: 'string',
@@ -818,7 +817,7 @@ async function eksekusiLaporBacaanByAyat(args, konteks) {
   if (hanyaPindah) label = `pindah posisi ke ${tujuan}`;
   else if (bacaanAwal) label = `${sebutSurat(dari_nama_surat, dariAyatMentah || 1)} sampai ${tujuan}`;
   db.catatDenganRiwayat(konteks.jid, hanyaPindah ? 'PINDAH' : 'AYAT', label, hariIniISO, () => {
-    db.updateLastSentBacaanId(konteks.jid, akhir);
+    db.pindahkanPosisi(konteks.jid, akhir, hanyaPindah ? 0 : kredit);
     db.setKartuBelumTuntas(konteks.jid, kartuTuntas ? null : akhir);
     if (hanyaPindah) return;
     db.majukanTanggalTerakhirBaca(konteks.jid, hariIniISO);
@@ -991,7 +990,7 @@ async function eksekusiKoreksiCatatanBacaan({ jenis_koreksi, nama_surat, nomor_a
   if (jenis_koreksi === 'posisi_sekarang') {
     const posisiSebelumnya = db.getBacaanByUrutan(db.getUser(konteks.jid).last_sent_bacaan_id);
     db.catatDenganRiwayat(konteks.jid, 'KOREKSI', bacaanDitemukan.surat_ayat, db.tanggalHariIniISO(), () => {
-      db.updateLastSentBacaanId(konteks.jid, bacaanDitemukan.urutan);
+      db.pindahkanPosisi(konteks.jid, bacaanDitemukan.urutan);
       db.setKartuBelumTuntas(konteks.jid, null);
     });
 
@@ -1025,7 +1024,7 @@ async function eksekusiKoreksiCatatanBacaan({ jenis_koreksi, nama_surat, nomor_a
       }
       // Kalau yang dikoreksi adalah tanggal hari ini, sinkronkan juga posisi utamanya.
       if (mundur === 0) {
-        db.updateLastSentBacaanId(konteks.jid, bacaanDitemukan.urutan);
+        db.pindahkanPosisi(konteks.jid, bacaanDitemukan.urutan, jumlahKartuTimpa ?? 0);
         db.setKartuBelumTuntas(konteks.jid, null);
       }
     });

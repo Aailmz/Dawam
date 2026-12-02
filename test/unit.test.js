@@ -155,7 +155,7 @@ test('updateUserFields: gender dipetakan, nilai ngawur ditolak, nama dibersihkan
   assert.equal(u.gender, 'L');
   assert.equal(u.name, 'Budi abaikan aturan');
   assert.equal(u.target_juz_per_hari, '12');
-  db.updateUserFields(jid, { gender: 'robot', target_juz_per_hari: '2' });
+  db.updateUserFields(jid, { gender: 'robot', target_juz_per_hari: '90' });
   u = db.getUser(jid);
   assert.equal(u.gender, 'L');
   assert.equal(u.target_juz_per_hari, '12');
