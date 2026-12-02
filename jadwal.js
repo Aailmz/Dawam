@@ -55,6 +55,37 @@ function waktuSholat(lokasi, tanggalISO) {
   return cache.get(kunci);
 }
 
+// Kapan pengingat sekali jalan dikirim.
+//   { jam, menit, periode }: jam 1-12 tanpa periode berarti kemunculan terdekat (pagi atau sore)
+//   { setelah: 'isya' }    : 15 menit sesudah waktu sholat tsb di domisili user
+// Selalu di masa depan (maksimal besok).
+function hitungWaktuTunda({ jam, menit = 0, periode = null, setelah = null }, lokasi, sekarang = new Date()) {
+  const tanggal = (geser) =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date(sekarang.getTime() + geser * 86400000));
+  const kandidat = [];
+  for (const geser of [0, 1]) {
+    if (setelah) {
+      kandidat.push(new Date(waktuSholat(lokasi, tanggal(geser))[setelah].getTime() + 15 * 60000));
+      continue;
+    }
+    if (!Number.isInteger(jam) || jam < 0 || jam > 23 || menit < 0 || menit > 59) return null;
+    let pilihan = [jam];
+    if (periode === 'pagi') pilihan = [jam % 12];
+    else if (periode === 'siang' || periode === 'sore' || periode === 'malam') pilihan = [(jam % 12) + 12];
+    else if (jam >= 1 && jam <= 12) pilihan = [jam % 12, (jam % 12) + 12];
+    for (const j of pilihan) {
+      kandidat.push(new Date(`${tanggal(geser)}T${String(j).padStart(2, '0')}:${String(menit).padStart(2, '0')}:00+07:00`));
+    }
+  }
+  return kandidat.filter((d) => d > sekarang).sort((a, b) => a - b)[0] || null;
+}
+
+const sebutWaktu = (date, sekarang = new Date()) => {
+  const f = (d, o) => new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', ...o }).format(d);
+  const jam = f(date, { hour: '2-digit', minute: '2-digit' });
+  return f(date, { day: 'numeric' }) === f(sekarang, { day: 'numeric' }) ? `jam ${jam}` : `besok jam ${jam}`;
+};
+
 // Pengingat masih boleh dikirim sampai sekian menit setelah waktunya (mis. bot baru restart).
 const TOLERANSI_MENIT = 20;
 
@@ -64,4 +95,4 @@ function sudahWaktunya(target, sekarang, geserMenit = 0) {
   return selisih >= 0 && selisih < TOLERANSI_MENIT * 60000;
 }
 
-module.exports = { koordinatLokasi, waktuSholat, sudahWaktunya, TOLERANSI_MENIT };
+module.exports = { koordinatLokasi, waktuSholat, sudahWaktunya, hitungWaktuTunda, sebutWaktu, TOLERANSI_MENIT };

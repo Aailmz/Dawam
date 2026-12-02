@@ -43,6 +43,30 @@ Balasan yang maksudnya jelas dijawab `router.js`, sisanya diteruskan ke AI.
 Laporan yang melompat jauh ditanya sekali: dibaca semua, pindah posisi, atau salah ketik. Riwayat untuk
 `batal` ada di tabel `bacaan_event`.
 
+Perintah lain: `murajaah ...` (posisi khataman tetap), `kemarin ...` (dicatat ke kemarin),
+`terjemah al mulk 1`, `ingetin habis isya` / `ingetin jam 8 malam`, `sudah suci`, `privasi`, `hapus dataku`.
+
+## Deploy
+
+```bash
+cp dawam.db ~/dawam-sebelum-deploy.db   # cadangan manual
+git pull
+npm ci                                  # wajib kalau package.json berubah
+pm2 restart <nama-proses>               # cek nama dengan: pm2 ls
+pm2 logs <nama-proses> --lines 50
+```
+
+Database yang skemanya lama otomatis dicadangkan ke `backups/` sebelum diubah. Untuk kembali ke versi
+sebelumnya: `git checkout <commit-lama>`, `npm ci`, restart. Kolom tambahan tidak mengganggu kode lama.
+
+Pemasangan baru saja: `pm2 start ecosystem.config.js`, scan QR dari log, lalu `pm2 save`.
+
+`.env`: `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`, `OPERATOR_NUMBER`. Opsional: `DAWAM_BACKUP_DIR`,
+`DAWAM_LOG_LENGKAP=1` (log memuat nomor dan isi chat, hanya untuk debug).
+
+Perintah operator di chat pribadi: `/stats` (juga dikirim otomatis 21:05), `/umumkan <teks>` ke semua grup
+aktif, serta `/power` dan `/feedback` di bawah.
+
 ## Operasional
 
 - Backup otomatis tiap 02:30 ke `backups/` (14 file terakhir, bisa diganti lewat `DAWAM_BACKUP_DIR`).

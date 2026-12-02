@@ -24,11 +24,20 @@ const COOLDOWN_BROADCAST_MS = 60 * 1000;
 // sendiri. (Dulu tool menolak terus walau user sudah mengonfirmasi.)
 const MASA_KONFIRMASI_MS = 10 * 60 * 1000;
 const laporMenunggu = new Map(); // jid -> { urutan, sampai, giliranId }
+// Laporan susulan: hari apa yang dimaksud.
+const MUNDUR_HARI = { kemarin: 1, dua_hari_lalu: 2 };
+const SKEMA_TANGGAL = {
+  type: 'string',
+  enum: ['hari_ini', 'kemarin', 'dua_hari_lalu'],
+  description: 'Isi kalau user melaporkan bacaan KEMARIN atau dua hari lalu. Kosong = hari ini.',
+};
+
 const koreksiMenunggu = new Map(); // jid -> { urutan, sampai, giliranId }
 const pindahMenunggu = new Map(); // jid -> { urutan, sampai, giliranId }
 function sudahDikonfirmasi(peta, jid, urutan, giliranId) {
   const m = peta.get(jid);
-  const valid = m && m.urutan === urutan && m.sampai >= Date.now() && m.giliranId !== giliranId;
+  // Tanpa penanda giliran (pemanggilan langsung, bukan lewat AI) setiap panggilan dianggap giliran baru.
+  const valid = m && m.urutan === urutan && m.sampai >= Date.now() && (giliranId === undefined || m.giliranId !== giliranId);
   if (valid) peta.delete(jid);
   else peta.set(jid, { urutan, sampai: Date.now() + MASA_KONFIRMASI_MS, giliranId });
   return !!valid;
@@ -63,6 +72,7 @@ const TOOLS_PERSONAL = [
         properties: {
           jumlah: { type: 'integer', description: 'Isi HANYA kalau user menyebut mau berapa kartu (1 sampai 20).' },
           sampai_target: { type: 'boolean', description: 'true kalau user minta dikirim sampai target hari ini tuntas / "semua sisanya".' },
+          sekali_ini: { type: 'boolean', description: 'true kalau user mode teks (tanpa kartu) khusus meminta kartu dikirim kali ini. Modenya tidak berubah.' },
         },
         required: [],
       },
@@ -84,6 +94,7 @@ const TOOLS_PERSONAL = [
             type: 'number',
             description: 'HANYA kalau user menyebut jumlah HALAMAN mushaf cetak (bukan kartu), isi ini, dan JANGAN isi jumlah_kartu. Sistem yang mengonversinya ke kartu. Jangan menghitung sendiri.',
           },
+          tanggal_relatif: SKEMA_TANGGAL,
         },
         required: [],
       },
@@ -112,6 +123,11 @@ const TOOLS_PERSONAL = [
           hanya_pindah_posisi: {
             type: 'boolean',
             description: 'true HANYA kalau user bilang itu bukan bacaan hari ini, cuma mau memindah posisi.',
+          },
+          tanggal_relatif: SKEMA_TANGGAL,
+          murajaah: {
+            type: 'boolean',
+            description: 'true kalau itu murajaah / mengulang / baca di luar khataman: dihitung ke target hari ini, posisi khataman tidak berubah.',
           },
           dari_nama_surat: {
             type: 'string',
@@ -201,8 +217,48 @@ const TOOLS_PERSONAL = [
     type: 'function',
     function: {
       name: 'kirim_terjemah_bacaan',
-      description: 'Kirim gambar terjemah dari bacaan Arab yang BARU SAJA dikirim (posisi yang sama, bukan lanjut ke ayat berikutnya). Panggil HANYA kalau user minta lihat artinya setelah baca Arab.',
-      parameters: { type: 'object', properties: {}, required: [] },
+      description: 'Kirim gambar terjemah. Tanpa parameter: terjemah bacaan yang baru dikirim. Dengan nama_surat dan nomor_ayat: terjemah bagian yang diminta user (surat/ayat apa saja). Tidak mengubah posisi bacaan.',
+      parameters: {
+        type: 'object',
+        properties: {
+          nama_surat: { type: 'string' },
+          nomor_ayat: { type: 'integer', description: 'Ayat awal yang diminta (default 1).' },
+          sampai_ayat: { type: 'integer', description: 'Opsional, ayat akhir (maksimal 3 gambar sekali kirim).' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'atur_pengingat_sekali',
+      description: 'Pasang SATU pengingat tilawah sekali jalan ("ingetin lagi jam 8 malam", "ingetin habis isya"). Bukan untuk mengubah jadwal harian (itu atur_fitur_dawam).',
+      parameters: {
+        type: 'object',
+        properties: {
+          jam: { type: 'integer', description: 'Jam 0-23.' },
+          menit: { type: 'integer' },
+          periode: { type: 'string', enum: ['pagi', 'siang', 'sore', 'malam'] },
+          setelah: { type: 'string', enum: ['subuh', 'dzuhur', 'ashar', 'maghrib', 'isya'], description: 'Kalau user menyebut sesudah waktu sholat, isi ini dan kosongkan jam.' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'catat_masukan_user',
+      description: 'Simpan usul fitur, keluhan, atau laporan masalah tentang Dawam dari user. WAJIB dipanggil sebelum bilang masukannya ditampung; tanpa tool ini masukannya hilang.',
+      parameters: {
+        type: 'object',
+        properties: {
+          jenis: { type: 'string', description: 'Satu kata: usul, keluhan, bug, hapus_data, atau lain.' },
+          isi: { type: 'string', description: 'Isi masukan sesuai maksud user, tanpa menambah-nambah.' },
+        },
+        required: ['jenis', 'isi'],
+      },
     },
   },
   {
@@ -271,6 +327,10 @@ const TOOLS_PERSONAL = [
           location: {
             type: 'string',
             description: 'Domisili/kota baru.',
+          },
+          name: {
+            type: 'string',
+            description: 'Nama panggilan baru.',
           },
         },
         required: [],
@@ -617,9 +677,10 @@ async function eksekusiLaporBacaanManual(args, konteks) {
     };
   }
 
-  // Fix: cek TOTAL akumulasi hari ini (termasuk laporan sebelumnya hari yang sama)
-  // supaya user tidak bisa lapor banyak berkali-kali jadi ratusan dalam sehari.
-  const hariIniISO = db.tanggalHariIniISO();
+  // Cek TOTAL akumulasi tanggal itu (termasuk laporan sebelumnya) supaya tidak bisa lapor berkali-kali
+  // sampai ratusan dalam sehari.
+  const mundurHari = MUNDUR_HARI[args.tanggal_relatif] || 0;
+  const hariIniISO = db.tanggalMundurISO(mundurHari); // tanggal yang dicatat
   const logHariIni = db.getLogBacaanHarianByTanggal(konteks.jid, hariIniISO);
   const sudahDilaporkanHariIni = logHariIni?.jumlah_kartu || 0;
   const totalSetelahIni = sudahDilaporkanHariIni + jumlah_kartu;
@@ -634,7 +695,7 @@ async function eksekusiLaporBacaanManual(args, konteks) {
   const label = args.jumlah_halaman ? `${Number(args.jumlah_halaman)} halaman` : 'laporan jumlah bacaan';
   db.catatDenganRiwayat(konteks.jid, 'MANUAL', label, hariIniISO, () => {
     db.catatLaporanBacaanManual(konteks.jid, hariIniISO, jumlah_kartu);
-    db.setTanggalTerakhirBaca(konteks.jid, hariIniISO);
+    db.majukanTanggalTerakhirBaca(konteks.jid, hariIniISO);
     // Tanpa ini user yang cuma lapor manual dianggap "tanpa target" (persen rekap tidak terhitung).
     db.pastikanTanggalMulaiBaca(konteks.jid, hariIniISO);
   });
@@ -643,6 +704,8 @@ async function eksekusiLaporBacaanManual(args, konteks) {
   const sisa = db.hitungSisaProgressUser(konteks.jid);
   return {
     sukses: true,
+    untuk_kemarin: mundurHari > 0,
+    persen_target_hari_itu: mundurHari ? db.persenTargetPada(konteks.jid, hariIniISO) : null,
     persen_target_hari_ini: sisa.persen_target_hari_ini ?? null,
     status_pace: sisa.status,
     selisih_dari_target: sisa.selisih_tampilan,
@@ -654,6 +717,7 @@ async function eksekusiLaporBacaanByAyat(args, konteks) {
   const { nama_surat, dari_nama_surat, dari_nomor_ayat: dariAyatMentah } = args;
   const sampaiAkhir = args.sampai_akhir_surat === true || args.sampai_akhir_surat === 'true';
   const hanyaPindah = args.hanya_pindah_posisi === true || args.hanya_pindah_posisi === 'true';
+  const murajaah = args.murajaah === true || args.murajaah === 'true';
   let nomor_ayat = Math.trunc(Number(args.nomor_ayat)); // LLM kadang mengirim string
   if (!Number.isFinite(nomor_ayat) && sampaiAkhir) nomor_ayat = JUMLAH_AYAT.get(db.resolveNamaSurat(nama_surat)) ?? NaN;
   const user = db.getUser(konteks.jid);
@@ -693,8 +757,16 @@ async function eksekusiLaporBacaanByAyat(args, konteks) {
     }
   }
 
+  if (murajaah) return catatMurajaah(konteks, bacaanDitemukan, bacaanAwal, nama_surat, nomor_ayat);
+
+  const mundurHari = MUNDUR_HARI[args.tanggal_relatif] || 0;
   const posisiLama = posisiSebelumnya?.urutan || 0;
   const akhir = bacaanDitemukan.urutan;
+  // Laporan susulan yang letaknya di belakang posisi sekarang: dicatat tanpa menggeser posisi.
+  if (mundurHari && posisiLama > akhir) {
+    const susulan = bacaanAwal || db.cariBacaanBySuratDanAyat(nama_surat, 1) || bacaanDitemukan;
+    return catatSusulan(konteks, db.tanggalMundurISO(mundurHari), Math.max(1, akhir - susulan.urutan + 1), `${nama_surat} ${nomor_ayat}`);
+  }
   const selisih = akhir - posisiLama;
   // "Terlalu jauh" = lebih dari 1 juz, atau lebih dari dua hari target untuk yang targetnya cepat.
   const batasLompat = Math.max(10, Math.round(db.rataKartuPerJuz()), 2 * (db.hitungTargetHarian(user.target_juz_per_hari) || 0));
@@ -714,7 +786,7 @@ async function eksekusiLaporBacaanByAyat(args, konteks) {
   else if (putaranBaru) kredit = jarakPutar;
   else kredit = Math.max(0, selisih);
 
-  const hariIniISO = db.tanggalHariIniISO();
+  const hariIniISO = db.tanggalMundurISO(mundurHari); // tanggal yang dicatat
   const batasHarian = Math.round(db.kartuPerHalaman() * 60); // ~3 juz per hari
   const sudahHariIni = db.getLogBacaanHarianByTanggal(konteks.jid, hariIniISO)?.jumlah_kartu || 0;
   const melebihiBatas = !hanyaPindah && sudahHariIni + kredit > batasHarian;
@@ -727,11 +799,14 @@ async function eksekusiLaporBacaanByAyat(args, konteks) {
       sukses: false,
       butuh_konfirmasi: true,
       melebihi_batas: melebihiBatas,
+      mundur,
       posisi_sebelumnya: posisiSebelumnya?.surat_ayat || null,
       posisi_yang_dilaporkan: bacaanDitemukan.surat_ayat,
       catatan_untuk_ai: melebihiBatas
         ? 'Ini terlalu banyak untuk satu hari, jadi BELUM dicatat. Tanyakan SATU kali: mau pindah posisi saja (panggil ulang dengan hanya_pindah_posisi=true), atau salah sebut.'
-        : `Dari "${posisiSebelumnya?.surat_ayat}" ke "${bacaanDitemukan.surat_ayat}" cukup jauh, BELUM dicatat. Tanyakan SATU kali: semua itu dibaca (panggil ulang dengan argumen yang SAMA), cuma pindah posisi (tambah hanya_pindah_posisi=true), atau salah sebut.`,
+        : mundur
+          ? `"${bacaanDitemukan.surat_ayat}" ada di BELAKANG posisi khataman ("${posisiSebelumnya?.surat_ayat}"), BELUM dicatat. Tanyakan SATU kali: itu murajaah (panggil ulang dengan murajaah=true, posisi tetap), khataman mau dipindah ke situ (panggil ulang dengan argumen yang SAMA), atau salah sebut.`
+          : `Dari "${posisiSebelumnya?.surat_ayat}" ke "${bacaanDitemukan.surat_ayat}" cukup jauh, BELUM dicatat. Tanyakan SATU kali: semua itu dibaca (panggil ulang dengan argumen yang SAMA), cuma pindah posisi (tambah hanya_pindah_posisi=true), atau salah sebut.`,
     };
   }
 
@@ -746,7 +821,7 @@ async function eksekusiLaporBacaanByAyat(args, konteks) {
     db.updateLastSentBacaanId(konteks.jid, akhir);
     db.setKartuBelumTuntas(konteks.jid, kartuTuntas ? null : akhir);
     if (hanyaPindah) return;
-    db.setTanggalTerakhirBaca(konteks.jid, hariIniISO);
+    db.majukanTanggalTerakhirBaca(konteks.jid, hariIniISO);
     db.pastikanTanggalMulaiBaca(konteks.jid, hariIniISO);
     db.catatLogBacaanHarian(konteks.jid, hariIniISO, akhir, bacaanDitemukan.surat_ayat, null, kredit);
   });
@@ -757,6 +832,8 @@ async function eksekusiLaporBacaanByAyat(args, konteks) {
   return {
     sukses: true,
     pencapaian,
+    untuk_kemarin: mundurHari > 0,
+    persen_target_hari_itu: mundurHari ? db.persenTargetPada(konteks.jid, hariIniISO) : null,
     hanya_pindah: hanyaPindah,
     bacaan_bertambah: !hanyaPindah && kredit > 0,
     posisi_sebelumnya: posisiSebelumnya?.surat_ayat || null,
@@ -771,6 +848,55 @@ async function eksekusiLaporBacaanByAyat(args, konteks) {
       : `Tercatat sampai "${bacaanDitemukan.surat_ayat}". Sebutkan singkat, apresiasi, dan sebut progres hari ini dalam PERSEN APA ADANYA (jangan sebut angka kartu/halaman).`)
       + (pencapaian ? ` Sampaikan juga: "${pencapaian}"` : '')
       + ' Bilang kalau keliru cukup balas "batal". Jangan mengajukan pertanyaan lain.',
+  };
+}
+
+function catatSusulan(konteks, tanggal, kredit, label) {
+  const batas = Math.round(db.kartuPerHalaman() * 60);
+  if ((db.getLogBacaanHarianByTanggal(konteks.jid, tanggal)?.jumlah_kartu || 0) + kredit > batas) {
+    return { sukses: false, pesan: 'Terlalu banyak untuk satu hari.', catatan_untuk_ai: 'Tanyakan ulang rentang bacaannya.' };
+  }
+  db.catatDenganRiwayat(konteks.jid, 'MANUAL', `susulan ${label}`, tanggal, () => {
+    db.catatLaporanBacaanManual(konteks.jid, tanggal, kredit);
+    db.majukanTanggalTerakhirBaca(konteks.jid, tanggal);
+    db.pastikanTanggalMulaiBaca(konteks.jid, tanggal);
+  });
+  return {
+    sukses: true,
+    untuk_kemarin: true,
+    bacaan_bertambah: true,
+    persen_target_hari_itu: db.persenTargetPada(konteks.jid, tanggal),
+    catatan_untuk_ai: 'Tercatat untuk hari yang lalu tanpa mengubah posisi sekarang. Konfirmasi singkat.',
+  };
+}
+
+// Murajaah / baca di luar khataman: dihitung ke target hari ini, posisi khataman tidak disentuh.
+function catatMurajaah(konteks, akhir, awal, namaSurat, nomorAyat) {
+  const mulai = awal || db.cariBacaanBySuratDanAyat(namaSurat, 1) || akhir;
+  const tanggal = db.tanggalHariIniISO();
+  const surat = db.resolveNamaSurat(namaSurat) || namaSurat;
+  const label = `murajaah ${surat} sampai ${nomorAyat}`;
+  const sudah = db.adaRiwayatHariIni(konteks.jid, 'MURAJAAH', label);
+  const kredit = sudah ? 0 : Math.max(1, akhir.urutan - mulai.urutan + 1);
+  const batas = Math.round(db.kartuPerHalaman() * 60);
+  if ((db.getLogBacaanHarianByTanggal(konteks.jid, tanggal)?.jumlah_kartu || 0) + kredit > batas) {
+    return { sukses: false, pesan: 'Terlalu banyak untuk satu hari.', catatan_untuk_ai: 'Murajaah sebanyak itu tidak masuk akal untuk satu hari. Tanyakan ulang rentangnya.' };
+  }
+  if (kredit > 0) {
+    db.catatDenganRiwayat(konteks.jid, 'MURAJAAH', label, tanggal, () => {
+      db.catatLaporanBacaanManual(konteks.jid, tanggal, kredit);
+      db.setTanggalTerakhirBaca(konteks.jid, tanggal);
+      db.pastikanTanggalMulaiBaca(konteks.jid, tanggal);
+    });
+    db.resetNoResponse(konteks.jid);
+  }
+  const sisa = db.hitungSisaProgressUser(konteks.jid);
+  return {
+    sukses: true,
+    murajaah: true,
+    bacaan_bertambah: kredit > 0,
+    persen_target_hari_ini: sisa.persen_target_hari_ini ?? null,
+    catatan_untuk_ai: 'Murajaah tercatat dan dihitung ke target hari ini; posisi khataman TIDAK berubah. Apresiasi singkat, sebut persen, bilang kalau keliru balas "batal".',
   };
 }
 
@@ -938,10 +1064,7 @@ async function eksekusiGetProgressUser(_, konteks) {
 
 async function eksekusiGetInfoMushaf(_, konteks) {
   const totalKartu = db.countBacaan();
-  const daftarPerJuz = [];
-  for (let juz = 1; juz <= 30; juz++) {
-    daftarPerJuz.push({ juz, jumlah_kartu: db.hitungJumlahKartuDalamJuz(juz) });
-  }
+  const daftarPerJuz = db.getJumlahKartuPerJuz();
 
   return {
     sukses: true,
@@ -980,11 +1103,33 @@ async function eksekusiKirimBacaanLanjutan(args, konteks) {
   return await konteks.kirimBacaanLanjutan({
     jumlah: Math.trunc(Number(args?.jumlah)) || null,
     sampaiTarget: args?.sampai_target === true || args?.sampai_target === 'true',
+    paksaKartu: args?.sekali_ini === true || args?.sekali_ini === 'true',
   });
 }
 
-async function eksekusiKirimTerjemahBacaan(_, konteks) {
-  return await konteks.kirimTerjemahBacaan();
+async function eksekusiKirimTerjemahBacaan(args, konteks) {
+  return await konteks.kirimTerjemahBacaan(args?.nama_surat
+    ? { surat: args.nama_surat, ayat: Math.trunc(Number(args.nomor_ayat)) || 1, sampai: Math.trunc(Number(args.sampai_ayat)) || null }
+    : undefined);
+}
+
+async function eksekusiAturPengingat(args, konteks) {
+  const setelah = args.setelah ? String(args.setelah).toLowerCase() : null;
+  const waktu = jadwal.hitungWaktuTunda(
+    { setelah, jam: args.jam === undefined ? NaN : Math.trunc(Number(args.jam)), menit: Math.trunc(Number(args.menit)) || 0, periode: args.periode || null },
+    db.getUser(konteks.jid).location
+  );
+  if (!waktu) return { sukses: false, pesan: 'Waktunya belum jelas.', catatan_untuk_ai: 'Tanyakan jam berapa atau habis sholat apa.' };
+  db.aturPengingatTunda(konteks.jid, waktu);
+  const kapan = jadwal.sebutWaktu(waktu);
+  return { sukses: true, kapan, catatan_untuk_ai: `Pengingat dipasang ${kapan}. Konfirmasi singkat.` };
+}
+
+async function eksekusiCatatMasukan({ jenis, isi }, konteks) {
+  const teks = String(isi ?? '').trim();
+  if (teks.length < 3) return { sukses: false, pesan: 'Isi masukan kosong.' };
+  db.simpanMasukanUser(konteks.jid, String(jenis || 'lain').slice(0, 30), teks.slice(0, 1000));
+  return { sukses: true, catatan_untuk_ai: 'Masukan tersimpan untuk dibaca pengelola. Ucapkan terima kasih singkat, tanpa menjanjikan kapan dikerjakan.' };
 }
 
 async function eksekusiEstimasiKhatam(args, konteks) {
@@ -1006,6 +1151,9 @@ async function eksekusiKirimAlkahfi(_, konteks) {
 
 async function eksekusiAktifkanModeHalangan(_, konteks) {
   const user = db.getUser(konteks.jid);
+  if (user.gender === 'L') {
+    return { sukses: false, pesan: 'Mode terjemah-saja ini khusus untuk halangan (haid).', catatan_untuk_ai: 'User laki-laki. Kalau dia cuma ingin membaca terjemah, kirim lewat kirim_terjemah_bacaan.' };
+  }
   if (user.mode_baca_arab_saja === 0) {
     return { sukses: false, pesan: 'Mode terjemah-saja sudah aktif sebelumnya.' };
   }
@@ -1023,7 +1171,7 @@ async function eksekusiNonaktifkanModeHalangan(_, konteks) {
 }
 
 async function eksekusiCatatUserBelumBaca(_, konteks) {
-  db.incrementNoResponse(konteks.jid);
+  db.catatBelumBacaHariIni(konteks.jid, db.tanggalHariIniISO()); // maksimal sekali per hari
   db.setUserState(konteks.jid, 'IDLE');
   db.setSudahLaporSesiIni(konteks.jid, true);
   const user = db.getUser(konteks.jid);
@@ -1336,6 +1484,8 @@ const EKSEKUTOR_PERSONAL = {
   kirim_terjemah_bacaan: eksekusiKirimTerjemahBacaan,
   kirim_alkahfi_lanjutan: eksekusiKirimAlkahfi,
   estimasi_khatam: eksekusiEstimasiKhatam,
+  catat_masukan_user: eksekusiCatatMasukan,
+  atur_pengingat_sekali: eksekusiAturPengingat,
   batalkan_laporan_terakhir: eksekusiBatalkanLaporan,
   aktifkan_mode_terjemah_halangan: eksekusiAktifkanModeHalangan,
   nonaktifkan_mode_terjemah_halangan: eksekusiNonaktifkanModeHalangan,
@@ -1389,6 +1539,9 @@ async function eksekusiMintaRekapHarian(_, konteks) {
 }
 
 async function eksekusiTagAnggotaGrup({ kriteria, nama_target, pesan_pembuka }, konteks) {
+  if (konteks.apakahAdmin && !(await konteks.apakahAdmin())) {
+    return { sukses: false, pesan: 'Menandai anggota hanya untuk admin grup.', catatan_untuk_ai: 'Sampaikan dengan santai bahwa menandai anggota hanya bisa diminta admin grup.' };
+  }
   if (cekCooldown(`tag:${konteks.groupJid}`, COOLDOWN_TAG_MS) > 0) {
     return {
       sukses: false,
@@ -1468,6 +1621,9 @@ async function eksekusiKlaimCardKawan({ nama_target }, konteks) {
     };
   }
 
+  if (tawaran.jid === konteks.senderJid) {
+    return { sukses: false, pesan: 'Itu card milik sendiri.', catatan_untuk_ai: 'Sampaikan santai bahwa itu card miliknya sendiri; kalau mau baca tinggal balas "lanjut" di chat pribadi.' };
+  }
   const hasilKirim = await konteks.kirimCardLelangPersonal(konteks.senderJid, tawaran.jid);
   if (!hasilKirim.sukses) {
     return { sukses: false, pesan: hasilKirim.pesan || 'Gagal mengirim card.' };

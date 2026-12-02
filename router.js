@@ -4,26 +4,21 @@
 const db = require('./db');
 const progres = require('./progres');
 const { parseLaporan } = require('./parser');
+const jadwal = require('./jadwal');
 const { EKSEKUTOR_PERSONAL } = require('./tools');
 
-// Konteks = pertanyaan terakhir Dawam yang jawabannya bisa dibaca tanpa AI. Hanya di memori: setelah
-// restart, balasan pendek kembali ditangani AI.
+// Konteks = pertanyaan terakhir Dawam yang jawabannya bisa dibaca tanpa AI. Disimpan di DB supaya tetap
+// dikenali setelah restart.
 //   TAWARAN : pengingat harian mengajak tilawah
 //   KARTU   : habis kirim kartu, dengan pilihan 1/2/3
 //   LOMPAT  : menunggu jawaban "dibaca semua / pindah posisi / batal"
-const konteksPilihan = new Map();
-const MASA_KONTEKS_MS = { TAWARAN: 12 * 3600e3, KARTU: 6 * 3600e3, LOMPAT: 30 * 60e3 };
+const MASA_KONTEKS_MS = { TAWARAN: 12 * 3600e3, KARTU: 6 * 3600e3, LOMPAT: 30 * 60e3, HAPUS: 10 * 60e3 };
 
 function setKonteks(jid, jenis, data = null) {
-  konteksPilihan.set(jid, { jenis, data, sampai: Date.now() + MASA_KONTEKS_MS[jenis] });
+  db.simpanKonteksChat(jid, jenis, data, Date.now() + MASA_KONTEKS_MS[jenis]);
 }
-function hapusKonteks(jid) {
-  konteksPilihan.delete(jid);
-}
-function getKonteks(jid) {
-  const k = konteksPilihan.get(jid);
-  return k && k.sampai >= Date.now() ? k : null;
-}
+const hapusKonteks = (jid) => db.hapusKonteksChat(jid);
+const getKonteks = (jid) => db.ambilKonteksChat(jid);
 
 // Huruf kecil, tanpa emoji/tanda baca, tanpa sapaan penutup ("lanjut ya dong wam" -> "lanjut").
 function rapikan(teks) {
@@ -46,6 +41,11 @@ const POLA = {
   nanti: /^nanti( (dulu|aja|lagi))*$/,
   cukup: /^(cukup|(udah|sudah|sdh) (dulu|cukup)|cukup dulu|selesai)$/,
   terjemah: /^((mau )?terjemah(an|nya)?|artinya)$/,
+  suci: /^(aku |saya )?(sudah|udah|sdh) (suci|bersih)$/,
+  mintaKartu: /^(minta|kirim|kirimin|kirimkan) kartu(nya)?( buat (nutup )?target)?$/,
+  terimaKasih: /^((terima ?kasih|makasih|syukron|jazaka?(i)?llah( khair(an)?)?)( banyak)?)$/,
+  aamiin: /^(aa?m+ii?n+)( (ya |allahumma |yaa )?[a-z ]{0,30})?$/,
+  penutup: /^(ok|oke|okey|okay|sip|siap|baik|noted|oke deh|siap deh)$/,
 };
 
 const TEKS_MENU = `Yang bisa kamu kirim ke Dawam 📖
@@ -53,11 +53,15 @@ const TEKS_MENU = `Yang bisa kamu kirim ke Dawam 📖
 *lanjut* : kirim bacaan berikutnya
 *sisa* : kirim sampai target hari ini
 *al mulk 1-30* : lapor bacaan
+*murajaah al mulk 1-30* : lapor murajaah, posisi khataman tetap
 *6 halaman* : lapor jumlah halaman
 *batal* : batalkan laporan terakhir
 *rekap* : lihat 7 hari terakhirmu
 *kahfi* : cicil Al-Kahfi
+*terjemah al mulk 1* : lihat terjemah
+*ingetin habis isya* : pengingat sekali
 *jeda 3 hari* : libur sementara
+*privasi* : data apa yang disimpan
 *ingatkan habis maghrib saja* : atur waktu
 *stop* : berhenti
 
@@ -103,6 +107,11 @@ function teksCukup(jid) {
 
 const sebut = (ref) => `${ref.surat} ${ref.ayat}`;
 
+// Dawam (AI) barusan bertanya mau mulai/pindah ke mana: jawaban "al baqarah 1" bukan laporan bacaan.
+const TANYA_POSISI = /(mulai dari|mau mulai (surat|dari)|dari surat (apa|mana)|dari mana|pindah( posisi)?)[^?]{0,80}\?/i;
+const ADA_KATA_LAPOR = /\b(sudah|udah|sdh|udh|dah|baca|membaca|tilawah|sampai|sampe|smpai|murajaah|murojaah)\b/i;
+const menjawabPosisi = (jid, teks) => TANYA_POSISI.test(db.pesanDawamTerakhir(jid)) && !ADA_KATA_LAPOR.test(teks);
+
 function barisStreak(jid) {
   const n = progres.hitungStreak(jid);
   return n >= 2 ? `🔥 ${n} hari beruntun` : null;
@@ -135,7 +144,11 @@ async function catatAyat(jid, args, konteksTool) {
   const hasil = await EKSEKUTOR_PERSONAL.lapor_bacaan_by_ayat(argumen, konteksTool);
 
   if (hasil.butuh_konfirmasi) {
-    setKonteks(jid, 'LOMPAT', args);
+    const mundur = hasil.mundur && !hasil.melebihi_batas;
+    setKonteks(jid, 'LOMPAT', { ...args, mundur });
+    if (mundur) {
+      return `${hasil.posisi_yang_dilaporkan} ada di belakang posisi khatamanmu (${hasil.posisi_sebelumnya}). Balas:\n\n*1* murajaah (dihitung, posisi khataman tetap)\n*2* pindahkan khataman ke situ\n*3* salah ketik`;
+    }
     if (hasil.melebihi_batas) {
       return 'Itu banyak sekali untuk sehari. Balas:\n\n*2* kalau cuma mau pindah posisi ke situ\n*3* kalau salah ketik';
     }
@@ -146,6 +159,21 @@ async function catatAyat(jid, args, konteksTool) {
   hapusKonteks(jid);
   if (hasil.hanya_pindah) {
     return `Posisi dipindah ke ${hasil.posisi_baru} ✅\n\nKeliru? Balas *batal*.`;
+  }
+  if (hasil.murajaah) {
+    return [
+      hasil.bacaan_bertambah ? `Murajaah tercatat ✅ ${label}` : 'Murajaah itu sudah tercatat hari ini 👍',
+      barisTarget(hasil.persen_target_hari_ini),
+      'Posisi khatamanmu tetap. Keliru? Balas *batal*.',
+    ].filter(Boolean).join('\n\n');
+  }
+  if (hasil.untuk_kemarin) {
+    const persen = hasil.persen_target_hari_itu;
+    return [
+      hasil.bacaan_bertambah ? `Tercatat untuk kemarin ✅ ${label}` : 'Itu sudah pernah tercatat 👍',
+      persen === null || persen === undefined ? null : `Target kemarin ${Math.min(persen, 100)}%.`,
+      'Keliru? Balas *batal*.',
+    ].filter(Boolean).join('\n\n');
   }
   const bagian = [hasil.bacaan_bertambah ? `Tercatat ✅ ${label}` : `${label} sudah pernah tercatat, jadi nggak dihitung dua kali 👍`];
   const target = barisTarget(hasil.persen_target_hari_ini);
@@ -158,7 +186,43 @@ async function catatAyat(jid, args, konteksTool) {
   return bagian.join('\n\n');
 }
 
-// deps: { kirimBacaanLanjutan(opsi), kirimTerjemahBacaan(), kirimAlkahfi() }
+// "ingetin lagi jam 8 malam" / "nanti ingatkan habis isya" -> argumen jadwal.hitungWaktuTunda, atau null.
+const POLA_TUNDA = /^(?:nanti )?(?:ingetin|ingatin|ingatkan|ingetkan)(?: (?:aku|saya|gue))?(?: lagi)?(?: nanti)? (?:(?:jam|pukul) (\d{1,2})(?:[.: ](\d{2}))?(?: (pagi|siang|sore|malam))?|(?:habis|abis|setelah|sesudah|bada|ba da) (subuh|dzuhur|zuhur|duhur|ashar|asar|maghrib|magrib|isya|isha))$/;
+const NAMA_WAKTU = { zuhur: 'dzuhur', duhur: 'dzuhur', asar: 'ashar', magrib: 'maghrib', isha: 'isya' };
+
+function bacaTunda(teks) {
+  const polos = String(teks).toLowerCase().replace(/[’']/g, ' ').replace(/[^a-z0-9.: ]+/g, ' ').replace(/\s+/g, ' ').trim()
+    .replace(/( (ya+|dong|deh|wam|dawam|min|kak))+$/, '');
+  const m = polos.match(POLA_TUNDA);
+  if (!m) return null;
+  if (m[4]) return { setelah: NAMA_WAKTU[m[4]] || m[4] };
+  return { jam: Number(m[1]), menit: Number(m[2] || 0), periode: m[3] || null };
+}
+
+const TEKS_PRIVASI = `Yang disimpan Dawam 🔒
+
+Nama, domisili, jenis kelamin, pengaturan (termasuk mode halangan), catatan bacaan, dan percakapanmu dengan Dawam. Pengelola Dawam bisa melihatnya, dan pesan yang butuh jawaban AI diproses oleh layanan AI pihak ketiga.
+
+Di grup hanya progres tilawah yang tampil, dan bisa kamu sembunyikan ("jangan tampilkan namaku di rekap").
+
+Mau menghapus semuanya? Ketik *hapus dataku*.`;
+
+// Privasi dan hapus data; berlaku juga untuk user yang sudah berhenti. null = bukan soal ini.
+function jawabPrivasi(jid, teksAsli) {
+  const t = rapikan(teksAsli);
+  if (/^(privasi|kebijakan privasi)$/.test(t)) return TEKS_PRIVASI;
+  if (/^hapus (semua )?data(ku| ku| saya| aku)?$/.test(t)) {
+    setKonteks(jid, 'HAPUS');
+    return 'Ini akan menghapus *semua* datamu: catatan bacaan, pengaturan, dan percakapan. Tidak bisa dikembalikan.\n\nKalau yakin, balas *HAPUS SEMUA*. Balasan lain berarti batal.';
+  }
+  if (getKonteks(jid)?.jenis !== 'HAPUS') return null;
+  hapusKonteks(jid);
+  if (t !== 'hapus semua') return t === 'batal' ? 'Oke, tidak jadi dihapus. Datamu aman.' : null;
+  db.hapusDataUser(jid);
+  return 'Datamu sudah dihapus. Salinan cadangan di server masih menyimpannya untuk sementara.\n\nTerima kasih sudah bersama Dawam 🤍 Kalau suatu saat mau mulai lagi, kirim *dawam*.';
+}
+
+// deps: { kirimBacaanLanjutan(opsi), kirimTerjemahBacaan(pilihan), kirimAlkahfi() }
 // Mengembalikan teks balasan, atau null kalau pesan ini harus ditangani AI.
 async function jawabCepat(jid, teksAsli, deps, giliranId) {
   const user = db.getUser(jid);
@@ -169,16 +233,50 @@ async function jawabCepat(jid, teksAsli, deps, giliranId) {
   const konteks = getKonteks(jid);
   const konteksTool = { jid, giliranId };
 
+  const tunda = bacaTunda(teksAsli);
+  if (tunda) {
+    const waktu = jadwal.hitungWaktuTunda(tunda, user.location);
+    if (!waktu) return null;
+    db.aturPengingatTunda(jid, waktu);
+    hapusKonteks(jid);
+    return `Siap, Dawam ingetin lagi ${jadwal.sebutWaktu(waktu)} 🤍`;
+  }
+  if (POLA.suci.test(t) && user.mode_baca_arab_saja === 0) {
+    db.setModeArabSaja(jid, true);
+    return 'Alhamdulillah 🤍 Mulai sekarang bacaannya kembali pakai mushaf Arab.';
+  }
+  const mintaKartu = t.match(POLA.mintaKartu);
+  if (mintaKartu) return kirimKartu(jid, deps, { paksaKartu: true, ...(mintaKartu[3] ? { sampaiTarget: true } : {}) });
+
+  // "terjemah al fath 1-2" -> terjemah bagian itu, posisi tidak berubah.
+  const diminta = String(teksAsli).match(/^\s*(?:mau |minta |kirim(?:kan|in)? )?terjemah(?:an|kan|nya)?\s+(.+)$/i)?.[1];
+  const ref = diminta ? parseLaporan(diminta, db.resolveNamaSurat) : null;
+  if (ref?.jenis === 'AYAT') {
+    const mulai = ref.dari || ref.sampai;
+    const hasil = await deps.kirimTerjemahBacaan({ surat: mulai.surat, ayat: mulai.ayat, sampai: ref.dari ? ref.sampai.ayat : null });
+    hapusKonteks(jid);
+    return hasil.sukses ? `Terjemah ${hasil.surat_ayat} sudah terkirim ✅` : null;
+  }
+
   if (POLA.menu.test(t)) return TEKS_MENU;
   if (POLA.rekap.test(t)) return progres.rekapPribadi(jid);
 
   if (konteks?.jenis === 'LOMPAT') {
-    const tertunda = konteks.data; // argumen laporan yang belum dicatat
-    if (/^(1|dibaca|semua|ya+|iya+|betul|benar|bener)$/.test(t)) {
-      return catatAyat(jid, tertunda, { ...konteksTool, sudahDikonfirmasi: true });
-    }
-    if (/^(2|pindah|pindah posisi)$/.test(t)) {
-      return catatAyat(jid, { ...tertunda, hanya_pindah_posisi: true }, konteksTool);
+    const { mundur, ...tertunda } = konteks.data; // argumen laporan yang belum dicatat
+    const dikonfirmasi = { ...konteksTool, sudahDikonfirmasi: true };
+    if (mundur) {
+      if (/^(1|murajaah|murojaah)$/.test(t)) return catatAyat(jid, { ...tertunda, murajaah: true }, konteksTool);
+      if (/^(2|pindah|pindah posisi)$/.test(t)) {
+        // Dengan titik mulai, rentangnya ikut dihitung; tanpa itu hanya posisinya yang pindah.
+        return tertunda.dari_nama_surat
+          ? catatAyat(jid, tertunda, dikonfirmasi)
+          : catatAyat(jid, { ...tertunda, hanya_pindah_posisi: true }, konteksTool);
+      }
+    } else {
+      if (/^(1|dibaca|semua|ya+|iya+|betul|benar|bener)$/.test(t)) return catatAyat(jid, tertunda, dikonfirmasi);
+      if (/^(2|pindah|pindah posisi)$/.test(t)) {
+        return catatAyat(jid, { ...tertunda, hanya_pindah_posisi: true }, konteksTool);
+      }
     }
     if (/^(3|batal|batalkan|salah|bukan|tidak|gak|ga|nggak)$/.test(t)) {
       hapusKonteks(jid);
@@ -234,17 +332,30 @@ async function jawabCepat(jid, teksAsli, deps, giliranId) {
     return 'Siap, santai aja 🤍 Kalau sudah sempat, balas *lanjut*.';
   }
 
+  const tidakAdaPertanyaan = (!konteks || konteks.jenis === 'KARTU') && !db.pesanDawamTerakhir(jid).includes('?');
+  if (tidakAdaPertanyaan) {
+    if (POLA.terimaKasih.test(t)) return 'Sama-sama 🤍';
+    if (POLA.aamiin.test(t)) return 'Aamiin 🤍';
+    if (POLA.penutup.test(t)) return 'Siap 🤍';
+  }
+
   const laporan = parseLaporan(teksAsli, db.resolveNamaSurat);
-  if (!laporan) return null;
+  if (!laporan || menjawabPosisi(jid, teksAsli)) return null;
   if (laporan.jenis === 'HALAMAN') {
-    const hasil = await EKSEKUTOR_PERSONAL.lapor_bacaan_manual({ jumlah_halaman: laporan.jumlah }, konteksTool);
+    const hasil = await EKSEKUTOR_PERSONAL.lapor_bacaan_manual({ jumlah_halaman: laporan.jumlah, tanggal_relatif: laporan.tanggal }, konteksTool);
     if (!hasil.sukses) return null;
     hapusKonteks(jid);
+    if (hasil.untuk_kemarin) return `Tercatat untuk kemarin ✅ ${laporan.jumlah} halaman\n\nKeliru? Balas *batal*.`;
     const target = barisTarget(hasil.persen_target_hari_ini);
     return [`Tercatat ✅ ${laporan.jumlah} halaman`, target, barisStreak(jid), 'Keliru? Balas *batal*.'].filter(Boolean).join('\n\n');
   }
   const args = argumenLaporan(laporan);
-  return args ? catatAyat(jid, args, konteksTool) : null;
+  if (!args) return null;
+  return catatAyat(jid, {
+    ...args,
+    ...(laporan.murajaah ? { murajaah: true } : {}),
+    ...(laporan.tanggal ? { tanggal_relatif: laporan.tanggal } : {}),
+  }, konteksTool);
 }
 
-module.exports = { jawabCepat, setKonteks, hapusKonteks, getKonteks, rapikan, TEKS_MENU };
+module.exports = { jawabCepat, jawabPrivasi, setKonteks, hapusKonteks, getKonteks, rapikan, TEKS_MENU };

@@ -61,6 +61,7 @@ function rencanaPengingat({ user, slot, hariDiam, hariMinggu, hariIni, jamAktif 
   const daftar = daftarSlotSapa(user, tingkat, jamAktif);
 
   if (tingkat === 'TIDUR') {
+    if (jeda) return kosong; // sedang jeda yang dia minta sendiri: diam saja, jangan dipamiti
     if (user.pamit_pada || slot !== daftar[0]) return kosong;
     return { ...kosong, kirim: true, pamit: true };
   }
@@ -94,7 +95,15 @@ const KALIMAT_AJAKAN = [
   'Kalau sempat, balas *lanjut* ya. Sedikit juga nggak apa-apa.',
 ];
 
-// info: { nama, posisi, persenHariIni, streak, rekap, modeReminder, modeTerjemah, infoHaid, infoJadwal }
+// Sudah waktunya bertanya "sudah suci?": mode terjemah menyala >= 7 hari (atau sejak sebelum dicatat),
+// dan belum ditanya dalam 7 hari terakhir. batas = tanggal 7 hari yang lalu.
+function perluTanyaSuci(user, batas) {
+  if (user.gender !== 'P' || user.mode_baca_arab_saja !== 0) return false;
+  if (user.haid_mulai && user.haid_mulai > batas) return false;
+  return !user.haid_ditanya_pada || user.haid_ditanya_pada <= batas;
+}
+
+// info: { nama, posisi, persenHariIni, streak, rekap, modeReminder, modeTerjemah, tanyaSuci, infoHaid, infoJadwal }
 function susunPesan(rencana, slot, info, variasi = 0) {
   const nama = info.nama || 'Sahabat Dawam';
 
@@ -121,6 +130,7 @@ function susunPesan(rencana, slot, info, variasi = 0) {
     else if (info.modeTerjemah) bagian.push('Balas *lanjut* untuk dikirim terjemah berikutnya.');
     else bagian.push(pilih(KALIMAT_AJAKAN, variasi));
 
+    if (info.tanyaSuci) bagian.push('Masih pakai mode terjemah. Kalau sudah suci, balas *sudah suci* ya.');
     if (info.infoHaid) bagian.push('Kalau sedang haid, bilang saja ya. Nanti Dawam kirim terjemahnya saja.');
     if (rencana.tingkat !== 'AKTIF') bagian.push('Lagi sibuk atau uzur? Balas *jeda 3 hari*.');
   }
@@ -146,5 +156,6 @@ module.exports = {
   tingkatUser,
   slotTunggal,
   rencanaPengingat,
+  perluTanyaSuci,
   susunPesan,
 };

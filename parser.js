@@ -9,6 +9,8 @@ const { JUMLAH_AYAT } = require('./surat');
 const KATA_SAMPAI = new Set(['sampai', 'sampe', 'smpai', 'smp', 'sd', 'hingga']);
 const KATA_SELESAI = new Set(['selesai', 'habis', 'tamat', 'akhir', 'tuntas']);
 const KATA_AYAT = new Set(['ayat', 'ayt', 'ay']);
+const KATA_KEMARIN = new Set(['kemarin', 'kemaren', 'kmrn', 'kmarin', 'kemrin']);
+const KATA_MURAJAAH = new Set(['murajaah', 'murojaah', 'muraja', 'murajaa', 'murojaa', 'murajah', 'murojah']);
 const KATA_PENGISI = new Set(
   ('aku saya sy aq ak sudah udah sdh udh dah baru tadi barusan hari ini alhamdulillah tilawah baca membaca dibaca ' +
     'lapor laporan catat dicatat qs surat surah dari ya wam dawam min kak yg setoran update bacaan terakhir pagi ' +
@@ -39,6 +41,20 @@ function parseLaporan(teks, cariSurat) {
   if (!mentah.trim() || mentah.length > 160 || mentah.includes('?')) return null;
   const kata = tokenkan(mentah);
   if (kata.length === 0) return null;
+
+  // "kemarin baca al mulk": dicatat ke tanggal kemarin.
+  const tanpaKemarin = kata.filter((t) => !KATA_KEMARIN.has(t));
+  if (tanpaKemarin.length < kata.length) {
+    const hasil = parseLaporan(tanpaKemarin.join(' ').replace(/\bsd\b/g, 'sampai'), cariSurat);
+    return hasil ? { ...hasil, tanggal: 'kemarin' } : null;
+  }
+
+  // "murajaah al mulk 1-30": dibaca, tapi bukan kelanjutan khataman.
+  const tanpaMurajaah = kata.filter((t) => !KATA_MURAJAAH.has(t));
+  if (tanpaMurajaah.length < kata.length) {
+    const hasil = parseLaporan(tanpaMurajaah.join(' ').replace(/\bsd\b/g, 'sampai'), cariSurat);
+    return hasil?.jenis === 'AYAT' ? { ...hasil, murajaah: true } : null;
+  }
 
   const halaman = parseHalaman(kata);
   if (halaman) return halaman;

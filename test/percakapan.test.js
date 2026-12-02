@@ -62,6 +62,7 @@ test('parser: kalimat laporan nyata', () => {
     '9 halaman': 'HALAMAN 9',
     'Di mushaf saya 7 halaman': 'HALAMAN 7',
     'Juz 27 sudah selesai !!!': 'JUZ 27',
+    'Kemarin asy syura- az zukhruf': 'Asy-Syura 1 > Az-Zukhruf 89',
   };
   for (const [teks, harap] of Object.entries(kasus)) assert.equal(ringkas(baca(teks)), harap, teks);
 });
@@ -69,7 +70,7 @@ test('parser: kalimat laporan nyata', () => {
 test('parser: yang bukan laporan diserahkan ke AI', () => {
   const bukan = [
     'ya', 'lanjut', 'halo', 'al mulk', 'surat ar rahman', 'Mau mulai dari al fatihah 1', 'Kirimkan terjemahan surat Al-Fath ayat 1-2',
-    'Terjemah albaqoroh 1-5 mana?', 'Kemarin asy syura- az zukhruf', 'belum sampai al baqarah 20', 'itu salah harusnya al baqarah 5',
+    'Terjemah albaqoroh 1-5 mana?', 'belum sampai al baqarah 20', 'itu salah harusnya al baqarah 5',
     'Tadabbur albaqoroh 1-9 ada ga?', 'Lanjutin Al Baqarah ya', 'Ash shaaf dan Al jumuah kehitung juga donk', 'Al-Fatihah 500', 'lanjut 36-60',
     'saya baca 3 halaman tapi lupa suratnya', 'jam 8 aja',
   ];
